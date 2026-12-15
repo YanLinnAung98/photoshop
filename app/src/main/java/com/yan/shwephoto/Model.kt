@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -37,7 +38,9 @@ enum class Blend(val label: String, val mode: PorterDuff.Mode?) {
     MULTIPLY("Multiply", PorterDuff.Mode.MULTIPLY),
     SCREEN("Screen", PorterDuff.Mode.SCREEN),
     OVERLAY("Overlay", PorterDuff.Mode.OVERLAY),
-    SOFT_LIGHT("Soft Light", PorterDuff.Mode.SOFT_LIGHT),
+    // PorterDuff has no soft-light; OVERLAY is the pre-API-29 fallback,
+    // composite() uses the real BlendMode.SOFT_LIGHT on API 29+.
+    SOFT_LIGHT("Soft Light", PorterDuff.Mode.OVERLAY),
     DARKEN("Darken", PorterDuff.Mode.DARKEN),
     LIGHTEN("Lighten", PorterDuff.Mode.LIGHTEN)
 }
@@ -179,7 +182,11 @@ class Document(
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 this.alpha = alpha
                 colorFilter = ColorMatrixColorFilter(layer.adj.toColorMatrix())
-                layer.blend.mode?.let { xfermode = PorterDuffXfermode(it) }
+                if (layer.blend == Blend.SOFT_LIGHT && Build.VERSION.SDK_INT >= 29) {
+                    blendMode = BlendMode.SOFT_LIGHT
+                } else {
+                    layer.blend.mode?.let { xfermode = PorterDuffXfermode(it) }
+                }
             }
             when (layer.type) {
                 LayerType.TEXT -> {
@@ -187,6 +194,7 @@ class Document(
                         this.alpha = alpha
                         colorFilter = paint.colorFilter
                         xfermode = paint.xfermode
+                        if (Build.VERSION.SDK_INT >= 29) blendMode = paint.blendMode
                     }
                     val lines = layer.text.split("\n")
                     var y = layer.offsetY + layer.textSize
