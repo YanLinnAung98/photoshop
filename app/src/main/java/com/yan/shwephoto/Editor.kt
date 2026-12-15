@@ -177,6 +177,7 @@ val Palette = listOf(
     Color(0xFF31A8FF), Color(0xFF1D4E89), Color(0xFF7A4A63), Color(0xFF8A8A8A)
 )
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun EditorScreen(
     initialDoc: Document,
