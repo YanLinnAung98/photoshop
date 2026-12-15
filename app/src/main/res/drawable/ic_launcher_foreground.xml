@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Blue rounded square -->
+    <path
+        android:fillColor="#0B3D66"
+        android:pathData="M22,22 h64 a10,10 0 0 1 10,10 v44 a10,10 0 0 1 -10,10 h-64 a10,10 0 0 1 -10,-10 v-44 a10,10 0 0 1 10,-10 z" />
+    <path
+        android:fillColor="#31A8FF"
+        android:pathData="M22,22 h64 a10,10 0 0 1 10,10 v6 h-84 v-6 a10,10 0 0 1 10,-10 z" />
+    <!-- White S letterform -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M68,44 c-2,-5 -7,-8 -14,-8 c-9,0 -15,5 -15,12 c0,16 30,9 30,21 c0,7 -6,12 -15,12 c-8,0 -14,-4 -16,-10 l8,-4 c1,4 4,6 8,6 c4,0 7,-2 7,-5 c0,-9 -30,-5 -30,-20 c0,-11 9,-19 23,-19 c8,0 14,3 18,9 z" />
+</vector>

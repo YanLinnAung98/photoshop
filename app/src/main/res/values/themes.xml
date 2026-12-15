@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.ShwePhotoPro" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#232323</item>
+        <item name="android:statusBarColor">#232323</item>
+        <item name="android:navigationBarColor">#232323</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

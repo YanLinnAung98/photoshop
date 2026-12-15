@@ -1,0 +1,531 @@
+package com.yan.shwephoto
+
+import android.content.Context
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class Screen { HOME, EDITOR, ROADMAP, SETTINGS }
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = PsBlue, background = PsBg, surface = PsPanel,
+                    onBackground = PsText, onSurface = PsText
+                )
+            ) {
+                Surface(Modifier.fillMaxSize(), color = PsBg) {
+                    ShwePhotoApp()
+                }
+            }
+        }
+    }
+}
+
+fun loadSettings(context: Context): AppSettings {
+    val p = context.getSharedPreferences("shwephoto", Context.MODE_PRIVATE)
+    return AppSettings(
+        rulers = p.getBoolean("rulers", true),
+        guides = p.getBoolean("guides", true),
+        grid = p.getBoolean("grid", false),
+        exportPng = p.getBoolean("exportPng", true),
+        exportQuality = p.getInt("exportQuality", 92)
+    )
+}
+
+fun storeSettings(context: Context, s: AppSettings) {
+    context.getSharedPreferences("shwephoto", Context.MODE_PRIVATE).edit()
+        .putBoolean("rulers", s.rulers).putBoolean("guides", s.guides)
+        .putBoolean("grid", s.grid).putBoolean("exportPng", s.exportPng)
+        .putInt("exportQuality", s.exportQuality).apply()
+}
+
+@Composable
+fun ShwePhotoApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var screen by remember { mutableStateOf(Screen.HOME) }
+    var doc by remember { mutableStateOf<Document?>(null) }
+    var settings by remember { mutableStateOf(loadSettings(context)) }
+    var homeRefresh by remember { mutableIntStateOf(0) }
+
+    fun updateSettings(s: AppSettings) {
+        settings = s
+        storeSettings(context, s)
+    }
+
+    fun openDocument(d: Document) {
+        doc = d
+        screen = Screen.EDITOR
+        scope.launch(Dispatchers.IO) { saveProject(context, d) }
+    }
+
+    val openPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) { decodeImage(context, uri) }
+                if (bmp == null) {
+                    Toast.makeText(context, "ပုံဖွင့်လို့ မရပါ", Toast.LENGTH_SHORT).show()
+                } else {
+                    openDocument(documentFromPhoto("Untitled-Photo", bmp))
+                }
+            }
+        }
+    }
+
+    when (screen) {
+        Screen.EDITOR -> {
+            val d = doc
+            if (d == null) {
+                screen = Screen.HOME
+            } else {
+                EditorScreen(
+                    initialDoc = d,
+                    settings = settings,
+                    onSettingsChange = { updateSettings(it) },
+                    onBack = {
+                        homeRefresh++
+                        screen = Screen.HOME
+                    }
+                )
+            }
+        }
+        Screen.ROADMAP -> RoadmapScreen(onBack = { screen = Screen.HOME })
+        Screen.SETTINGS -> SettingsScreen(
+            settings = settings,
+            onSettingsChange = { updateSettings(it) },
+            onBack = { screen = Screen.HOME },
+            onRoadmap = { screen = Screen.ROADMAP }
+        )
+        Screen.HOME -> HomeScreen(
+            refreshKey = homeRefresh,
+            onNewDocument = { name, w, h -> openDocument(newBlankDocument(name, w, h)) },
+            onOpenPhoto = { openPhotoLauncher.launch("image/*") },
+            onOpenProject = { meta ->
+                scope.launch {
+                    val loaded = withContext(Dispatchers.IO) { loadProject(context, meta.id) }
+                    if (loaded == null) {
+                        Toast.makeText(context, "Project ဖွင့်လို့ မရပါ", Toast.LENGTH_SHORT).show()
+                    } else {
+                        doc = loaded
+                        screen = Screen.EDITOR
+                    }
+                }
+            },
+            onSettings = { screen = Screen.SETTINGS },
+            onRoadmap = { screen = Screen.ROADMAP }
+        )
+    }
+}
+
+@Composable
+fun AppTopBar(title: String, subtitle: String, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().background(PsPanel).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            Icon(Icons.Filled.ArrowBack, "Back", tint = PsMuted,
+                modifier = Modifier.size(20.dp).clickable { onBack() })
+            Spacer(Modifier.width(10.dp))
+        }
+        Box(
+            Modifier.size(28.dp).clip(RoundedCornerShape(5.dp))
+                .background(Color(0xFF001E36)).border(1.dp, PsBlue, RoundedCornerShape(5.dp)),
+            contentAlignment = Alignment.Center
+        ) { Text("S", color = PsBlue, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = PsMuted, fontSize = 10.sp)
+        }
+        actions()
+    }
+}
+
+@Composable
+fun HomeScreen(
+    refreshKey: Int,
+    onNewDocument: (String, Int, Int) -> Unit,
+    onOpenPhoto: () -> Unit,
+    onOpenProject: (ProjectMeta) -> Unit,
+    onSettings: () -> Unit,
+    onRoadmap: () -> Unit
+) {
+    val context = LocalContext.current
+    var projects by remember(refreshKey) { mutableStateOf(listProjects(context)) }
+    var showCustom by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<ProjectMeta?>(null) }
+
+    Column(Modifier.fillMaxSize().background(PsBg)) {
+        AppTopBar("ShwePhoto Pro", "Home · Offline · No account") {
+            Icon(Icons.Filled.Settings, "Settings", tint = PsMuted,
+                modifier = Modifier.size(21.dp).clickable { onSettings() })
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Text("New Document", color = Color.White, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 14.dp, top = 14.dp, bottom = 6.dp))
+
+            val presets = listOf(
+                Triple("Movie Poster", "1920 × 1080 px", 1920 to 1080),
+                Triple("YouTube Thumbnail", "1280 × 720 px", 1280 to 720),
+                Triple("Facebook Post", "1080 × 1080 px", 1080 to 1080),
+                Triple("TikTok / Reels", "1080 × 1920 px", 1080 to 1920)
+            )
+            presets.forEach { (name, dim, size) ->
+                HomeRow(
+                    thumb = { PresetThumb(size.first, size.second) },
+                    title = name, subtitle = dim,
+                    trailing = {
+                        Icon(Icons.Filled.Add, "Create", tint = PsBlue, modifier = Modifier.size(20.dp))
+                    }
+                ) { onNewDocument(name, size.first, size.second) }
+            }
+            HomeRow(
+                thumb = {
+                    Box(Modifier.size(width = 46.dp, height = 34.dp).background(Color(0xFF333333))
+                        .border(1.dp, PsLine), contentAlignment = Alignment.Center) {
+                        Text("W×H", color = PsMuted, fontSize = 10.sp)
+                    }
+                },
+                title = "Custom Size…",
+                subtitle = "Width · Height (max $MAX_DOC_DIMENSION px)",
+                trailing = { Icon(Icons.Filled.Add, "Create", tint = PsBlue, modifier = Modifier.size(20.dp)) }
+            ) { showCustom = true }
+
+            HomeRow(
+                thumb = {
+                    Box(Modifier.size(width = 46.dp, height = 34.dp).background(Color(0xFF333333))
+                        .border(1.dp, PsLine), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Image, null, tint = PsMuted, modifier = Modifier.size(19.dp))
+                    }
+                },
+                title = "Open Photo",
+                subtitle = "ပုံကို Background layer အဖြစ် ဖွင့်မယ်",
+                trailing = { Text("›", color = PsMuted, fontSize = 18.sp) }
+            ) { onOpenPhoto() }
+
+            Text("Recent Files", color = Color.White, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 14.dp, top = 18.dp, bottom = 6.dp))
+
+            if (projects.isEmpty()) {
+                Text(
+                    "Project မရှိသေးပါ။ အပေါ်က preset တစ်ခုနဲ့ စတင်ပါ။",
+                    color = PsMuted, fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+            val fmt = remember { SimpleDateFormat("d MMM, HH:mm", Locale.US) }
+            projects.forEach { meta ->
+                HomeRow(
+                    thumb = { PresetThumb(meta.width.coerceAtLeast(1), meta.height.coerceAtLeast(1)) },
+                    title = meta.name,
+                    subtitle = "${meta.width} × ${meta.height} px · ${fmt.format(Date(meta.modified))}",
+                    trailing = {
+                        Icon(Icons.Filled.Delete, "Delete project", tint = Color(0xFF888888),
+                            modifier = Modifier.size(18.dp).clickable { deleteTarget = meta })
+                    }
+                ) { onOpenProject(meta) }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PsButton("Features / Roadmap") { onRoadmap() }
+                PsButton("Settings") { onSettings() }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "Phase 1 · Layer editor အစစ် · Internet မလို · Generative Fill မပါ",
+                color = Color(0xFF777777), fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showCustom) {
+        var name by remember { mutableStateOf("Untitled") }
+        var width by remember { mutableStateOf("1920") }
+        var height by remember { mutableStateOf("1080") }
+        AlertDialog(
+            onDismissRequest = { showCustom = false },
+            containerColor = PsPanel,
+            title = { Text("New Document", color = Color.White, fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            width, { width = it.filter { c -> c.isDigit() } },
+                            label = { Text("Width px") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            height, { height = it.filter { c -> c.isDigit() } },
+                            label = { Text("Height px") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text("အများဆုံး $MAX_DOC_DIMENSION px (ဖုန်း memory အတွက်)",
+                        color = PsMuted, fontSize = 10.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val w = width.toIntOrNull() ?: 1080
+                    val h = height.toIntOrNull() ?: 1080
+                    showCustom = false
+                    onNewDocument(name.ifBlank { "Untitled" }, w, h)
+                }) { Text("Create", color = PsBlue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustom = false }) { Text("Cancel", color = PsMuted) }
+            }
+        )
+    }
+
+    deleteTarget?.let { meta ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = PsPanel,
+            title = { Text("Delete Project", color = Color.White, fontSize = 15.sp) },
+            text = { Text("“${meta.name}” ကို ဖျက်မှာ သေချာလား?", color = PsText, fontSize = 12.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteProject(context, meta.id)
+                    projects = listProjects(context)
+                    deleteTarget = null
+                }) { Text("Delete", color = Color(0xFFE4572E)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel", color = PsMuted) }
+            }
+        )
+    }
+}
+
+@Composable
+fun PresetThumb(w: Int, h: Int) {
+    Box(
+        Modifier.size(width = 46.dp, height = 34.dp)
+            .background(Brush.linearGradient(listOf(Color(0xFF31456E), Color(0xFFC97E4E))))
+            .border(1.dp, PsLine)
+    )
+}
+
+@Composable
+fun HomeRow(
+    thumb: @Composable () -> Unit,
+    title: String, subtitle: String,
+    trailing: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        thumb()
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color(0xFFEEEEEE), fontSize = 13.sp)
+            Text(subtitle, color = PsMuted, fontSize = 10.sp)
+        }
+        trailing()
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF333333)))
+}
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+    onBack: () -> Unit,
+    onRoadmap: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(PsBg)) {
+        AppTopBar("Settings", "ShwePhoto Pro", onBack = onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
+        ) {
+            Text("Workspace", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
+            SettingSwitch("Rulers", settings.rulers) { onSettingsChange(settings.copy(rulers = it)) }
+            SettingSwitch("Guide lines", settings.guides) { onSettingsChange(settings.copy(guides = it)) }
+            SettingSwitch("Grid", settings.grid) { onSettingsChange(settings.copy(grid = it)) }
+
+            Text("Export", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                PsChip("PNG default", active = settings.exportPng) {
+                    onSettingsChange(settings.copy(exportPng = true))
+                }
+                PsChip("JPG default", active = !settings.exportPng) {
+                    onSettingsChange(settings.copy(exportPng = false))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            PsSliderRow(
+                "JPG Quality", settings.exportQuality.toFloat(), 40f..100f,
+                "${settings.exportQuality}"
+            ) { onSettingsChange(settings.copy(exportQuality = it.toInt())) }
+
+            Spacer(Modifier.height(18.dp))
+            PsButton("Features / Roadmap") { onRoadmap() }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "ShwePhoto Pro Phase 1\nOffline editor — internet permission မပါပါ၊ " +
+                    "account မလိုပါ၊ ပုံတွေ ဖုန်းအပြင် မထွက်ပါ။\n" +
+                    "Export: Pictures/ShwePhotoPro",
+                color = PsMuted, fontSize = 11.sp
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+fun RoadmapScreen(onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(PsBg)) {
+        AppTopBar("Features / Roadmap", "အစုံလင်ဆုံး ဖြစ်အောင် အဆင့်ဆင့်", onBack = onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
+        ) {
+            RoadmapPhase(
+                "Phase 1 — အခု ရပြီ ✓", done = true,
+                items = listOf(
+                    "New Document preset + Custom size + Open Photo",
+                    "Layer အစစ်: Image / Paint / Type layer၊ duplicate၊ delete၊ reorder၊ rename၊ lock",
+                    "Visibility eye · Opacity · Fill · Blend Mode ၇ မျိုး",
+                    "Move · Brush (size/hardness/opacity/flow) · Eraser · Eyedropper",
+                    "Marquee selection + Fill / Delete",
+                    "Crop (ratio preset + apply)",
+                    "Gradient fill · Type layer (မြန်မာစာ၊ serif/sans၊ bold၊ အရောင်)",
+                    "Hand pan · Zoom · pinch zoom · rulers/guides/grid",
+                    "Adjustments: Exposure/Contrast/Highlights/Shadows/Saturation/Temperature",
+                    "Histogram + Curves (apply) · Film preset ၇ မျိုး",
+                    "Undo/Redo ၂၅ ဆင့် · Autosave · Recent Files",
+                    "Export PNG (transparent) / JPG → Pictures/ShwePhotoPro + Share"
+                )
+            )
+            RoadmapPhase(
+                "Phase 2 — နောက်တစ်ဆင့်", done = false,
+                items = listOf(
+                    "Layer Mask + mask brush",
+                    "Lasso · Magic Wand · Quick Select",
+                    "Clone Stamp · Healing Brush",
+                    "Warp · Liquify · Perspective transform",
+                    "Adjustment Layers (layer အဖြစ်)",
+                    "Layer Effects (fx): shadow / stroke / glow မဟုတ်တဲ့ သန့်ရှင်းတဲ့ effect",
+                    "Shapes · Pen path",
+                    "Batch export · Layer group / link"
+                )
+            )
+            RoadmapPhase(
+                "Phase 3 — အဆင့်မြင့်", done = false,
+                items = listOf(
+                    "Offline background cutout (လူ/အရာဝတ္ထု ဖြတ်၊ transparent PNG)",
+                    "Poster / Thumbnail template များ",
+                    "PSD အခြေခံ import/export",
+                    "RAW / DNG အခြေခံ ဖွင့်ခြင်း",
+                    "Stylus pressure (S Pen) support"
+                )
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Generative Fill / cloud AI မပါပါ — Yan မသုံးတဲ့အတွက် ရည်ရွယ်ချက်ရှိရှိ ချန်ထားတာပါ။ " +
+                    "Tool bar မှာ Lasso နဲ့ Clone Stamp က Phase 2 လို့ မှတ်ထားပါတယ်၊ အလုပ်လုပ်သလို ဟန်မဆောင်ထားပါ။",
+                color = PsMuted, fontSize = 11.sp
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+fun RoadmapPhase(title: String, done: Boolean, items: List<String>) {
+    Text(
+        title,
+        color = if (done) PsBlue else Color.White,
+        fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 16.dp, bottom = 6.dp)
+    )
+    items.forEach { item ->
+        Row(Modifier.padding(vertical = 3.dp)) {
+            Text(if (done) "✓" else "○",
+                color = if (done) PsBlue else Color(0xFF777777), fontSize = 12.sp)
+            Spacer(Modifier.width(9.dp))
+            Text(item, color = PsText, fontSize = 12.sp)
+        }
+    }
+}
