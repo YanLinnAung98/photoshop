@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,7 +47,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,7 +114,10 @@ fun storeSettings(context: Context, s: AppSettings) {
 fun ShwePhotoApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var screen by remember { mutableStateOf(Screen.HOME) }
+    // Screen + open document id survive process death; the document itself
+    // is restored from the autosaved project in Recent Files storage.
+    var screenName by rememberSaveable { mutableStateOf(Screen.HOME.name) }
+    var openDocId by rememberSaveable { mutableStateOf("") }
     var doc by remember { mutableStateOf<Document?>(null) }
     var settings by remember { mutableStateOf(loadSettings(context)) }
     var homeRefresh by remember { mutableIntStateOf(0) }
@@ -123,7 +129,8 @@ fun ShwePhotoApp() {
 
     fun openDocument(d: Document) {
         doc = d
-        screen = Screen.EDITOR
+        openDocId = d.id
+        screenName = Screen.EDITOR.name
         scope.launch(Dispatchers.IO) { saveProject(context, d) }
     }
 
@@ -197,11 +204,27 @@ fun ShwePhotoApp() {
         }
     }
 
+    val screen = try { Screen.valueOf(screenName) } catch (_: Exception) { Screen.HOME }
+    // Process-death restore: reopen the autosaved document.
+    LaunchedEffect(screenName, openDocId) {
+        if (screen == Screen.EDITOR && doc == null && openDocId.isNotEmpty()) {
+            val loaded = withContext(Dispatchers.IO) { loadProject(context, openDocId) }
+            if (loaded != null) doc = loaded
+            else screenName = Screen.HOME.name
+        }
+    }
+    BackHandler(enabled = screen == Screen.ROADMAP || screen == Screen.SETTINGS) {
+        screenName = Screen.HOME.name
+    }
     when (screen) {
         Screen.EDITOR -> {
             val d = doc
             if (d == null) {
-                screen = Screen.HOME
+                if (openDocId.isEmpty()) screenName = Screen.HOME.name
+                Box(Modifier.fillMaxSize().background(PsBg), contentAlignment = Alignment.Center) {
+                    Text("Project ပြန်ဖွင့်နေပါတယ်…", color = PsMuted, fontSize = 12.sp,
+                        lineHeight = 17.sp)
+                }
             } else {
                 EditorScreen(
                     initialDoc = d,
@@ -209,17 +232,18 @@ fun ShwePhotoApp() {
                     onSettingsChange = { updateSettings(it) },
                     onBack = {
                         homeRefresh++
-                        screen = Screen.HOME
+                        openDocId = ""
+                        screenName = Screen.HOME.name
                     }
                 )
             }
         }
-        Screen.ROADMAP -> RoadmapScreen(onBack = { screen = Screen.HOME })
+        Screen.ROADMAP -> RoadmapScreen(onBack = { screenName = Screen.HOME.name })
         Screen.SETTINGS -> SettingsScreen(
             settings = settings,
             onSettingsChange = { updateSettings(it) },
-            onBack = { screen = Screen.HOME },
-            onRoadmap = { screen = Screen.ROADMAP }
+            onBack = { screenName = Screen.HOME.name },
+            onRoadmap = { screenName = Screen.ROADMAP.name }
         )
         Screen.HOME -> HomeScreen(
             refreshKey = homeRefresh,
@@ -234,12 +258,13 @@ fun ShwePhotoApp() {
                         Toast.makeText(context, "Project ဖွင့်လို့ မရပါ", Toast.LENGTH_SHORT).show()
                     } else {
                         doc = loaded
-                        screen = Screen.EDITOR
+                        openDocId = loaded.id
+                        screenName = Screen.EDITOR.name
                     }
                 }
             },
-            onSettings = { screen = Screen.SETTINGS },
-            onRoadmap = { screen = Screen.ROADMAP }
+            onSettings = { screenName = Screen.SETTINGS.name },
+            onRoadmap = { screenName = Screen.ROADMAP.name }
         )
     }
 }
@@ -297,7 +322,7 @@ fun HomeScreen(
         Modifier.fillMaxSize().background(PsPanel)
             .statusBarsPadding().navigationBarsPadding().background(PsBg)
     ) {
-        AppTopBar("ShwePhoto Pro", "v0.3.0 · Home · Offline · No account") {
+        AppTopBar("ShwePhoto Pro", "v0.4.0 · Home · Offline · No account") {
             Box(
                 Modifier.size(40.dp).clickable { onSettings() },
                 contentAlignment = Alignment.Center
@@ -389,8 +414,9 @@ fun HomeScreen(
 
             if (projects.isEmpty()) {
                 Text(
-                    "Project မရှိသေးပါ။ အပေါ်က preset တစ်ခုနဲ့ စတင်ပါ။",
-                    color = PsMuted, fontSize = 11.sp,
+                    "Project မရှိသေးပါ။ အပေါ်က preset တစ်ခုနဲ့ စတင်ပါ — " +
+                        "လုပ်ထားတဲ့ project တွေ ဒီမှာ အလိုအလျောက် သိမ်းပြီး ပြန်ဖွင့်နိုင်ပါတယ်။",
+                    color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
@@ -401,8 +427,11 @@ fun HomeScreen(
                     title = meta.name,
                     subtitle = "${meta.width} × ${meta.height} px · ${fmt.format(Date(meta.modified))}",
                     trailing = {
-                        Icon(Icons.Filled.Delete, "Delete project", tint = Color(0xFF888888),
-                            modifier = Modifier.size(18.dp).clickable { deleteTarget = meta })
+                        Box(Modifier.size(40.dp).clickable { deleteTarget = meta },
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Delete, "Delete project",
+                                tint = Color(0xFF888888), modifier = Modifier.size(19.dp))
+                        }
                     }
                 ) { onOpenProject(meta) }
             }
@@ -417,7 +446,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "v0.3.0 · Phase 1+2+3 အပြည့်အစုံ · Internet မလို · Generative Fill မပါ",
+                "v0.4.0 · Phase 1+2+3 အပြည့်အစုံ · Internet မလို · Generative Fill မပါ",
                 color = Color(0xFF777777), fontSize = 10.sp,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
@@ -598,10 +627,10 @@ fun SettingsScreen(
             PsButton("Features / Roadmap") { onRoadmap() }
             Spacer(Modifier.height(18.dp))
             Text(
-                "ShwePhoto Pro v0.3.0 (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
+                "ShwePhoto Pro v0.4.0 (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
                     "account မလိုပါ၊ ပုံတွေ ဖုန်းအပြင် မထွက်ပါ။\n" +
                     "Export: Pictures/ShwePhotoPro",
-                color = PsMuted, fontSize = 11.sp
+                color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -614,7 +643,7 @@ fun RoadmapScreen(onBack: () -> Unit) {
         Modifier.fillMaxSize().background(PsPanel)
             .statusBarsPadding().navigationBarsPadding().background(PsBg)
     ) {
-        AppTopBar("Features", "v0.3.0 · Phase 1 + 2 + 3 အပြည့်အစုံ", onBack = onBack)
+        AppTopBar("Features", "v0.4.0 · Phase 1 + 2 + 3 + UI အဆင့်မြှင့်", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
         ) {
@@ -661,7 +690,7 @@ fun RoadmapScreen(onBack: () -> Unit) {
                 )
             )
             RoadmapPhase(
-                "v0.3.0 — UI / Smoothness / Bug Fix ✓", done = true,
+                "v0.4.0 — UI / Smoothness / Bug Fix ✓", done = true,
                 items = listOf(
                     "Status bar overlap ပြင် · canvas က tool bar ပေါ် မကျော်",
                     "Photoshop ပုံစံ thin slider · options bar scroll fade",
@@ -670,6 +699,19 @@ fun RoadmapScreen(onBack: () -> Unit) {
                     "Layer panel drag handle (collapse/half/full) · Fit/100%",
                     "FG/BG swatch + Colour Picker (HSV/Hex/Recent)",
                     "Histogram အသစ် · guides default ပိတ် · rename မှားဖွင့်တာ ပြင်"
+                )
+            )
+            RoadmapPhase(
+                "v0.4.0 — Tool Bar သိမ်း/ထုတ် · Preview · Select ပြင် ✓", done = true,
+                items = listOf(
+                    "ဘယ် tool bar / ညာ dock: မြှားခလုတ် နှိပ် (ဒါမှမဟုတ် swipe) ပြီး သိမ်း/ထုတ်",
+                    "Preview သီးသန့်: အပေါ် ⛶ ခလုတ် — ပုံပဲ အပြည့်ကြည့်၊ pinch zoom၊ နှစ်ချက်နှိပ် Fit/100%",
+                    "Layer select/unselect: row နှိပ် = ရွေး၊ ✓ / Deselect / chip ✕ / canvas အပြင် နှိပ် = ဖြုတ်",
+                    "Move Auto-select: ပုံပေါ် နှိပ်ရင် အဲဒီ layer ရွေး · Nudge 1px/10px",
+                    "Brush smoothing + [ − / + ] size · Selection floating action bar",
+                    "Crop/Transform/Warp Apply-Cancel bar · Text align + line spacing",
+                    "Zoom နှိပ်တဲ့နေရာ centre · ကြာကြာဖိ zoom out · Eyedropper ဖိဆွဲ အရောင်ယူ",
+                    "Bug hunt: lasso selection, group delete, undo/busy race, back button, process-death restore"
                 )
             )
             Spacer(Modifier.height(10.dp))

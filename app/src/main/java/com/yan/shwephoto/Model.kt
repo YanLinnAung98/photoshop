@@ -154,6 +154,8 @@ class Layer(
     var textColor: Int = Color.WHITE,
     var bold: Boolean = false,
     var serif: Boolean = true,
+    var textAlign: Int = 0,        // 0=left, 1=centre, 2=right
+    var lineSpacing: Float = 1.25f,
     // Phase 2: mask / transform / effects / shape / group / link
     var mask: Bitmap? = null,
     var maskEnabled: Boolean = true,
@@ -173,7 +175,7 @@ class Layer(
         id, name, type,
         bitmap?.copy(Bitmap.Config.ARGB_8888, true),
         offsetX, offsetY, visible, locked, opacity, fill, blend, adj.copyAll(),
-        text, textSize, textColor, bold, serif,
+        text, textSize, textColor, bold, serif, textAlign, lineSpacing,
         mask?.copy(Bitmap.Config.ARGB_8888, true), maskEnabled,
         rotation, scaleX, scaleY, effects.copyAll(),
         shapeKind, shapeColor, shapeW, shapeH, groupId, groupExpanded, linked
@@ -188,14 +190,14 @@ class Layer(
         LayerType.GROUP -> "Group"
     }
 
-    /** Bounds in document coordinates. */
+    /** Bounds in document coordinates (normalised, scale-aware). */
     fun bounds(docW: Int, docH: Int): RectF {
-        return when (type) {
+        val base = when (type) {
             LayerType.TEXT -> {
                 val p = textPaint()
                 val lines = text.ifEmpty { "Text" }.split("\n")
                 val w = lines.maxOfOrNull { p.measureText(it) } ?: 10f
-                val h = textSize * 1.25f * lines.size
+                val h = textSize * lineSpacing.coerceIn(0.8f, 2.5f) * lines.size
                 RectF(offsetX, offsetY, offsetX + max(w, 10f), offsetY + h)
             }
             LayerType.SHAPE -> RectF(offsetX, offsetY, offsetX + shapeW, offsetY + shapeH)
@@ -204,9 +206,17 @@ class Layer(
             else -> {
                 val b = bitmap
                 if (b == null) RectF(offsetX, offsetY, offsetX + docW, offsetY + docH)
-                else RectF(offsetX, offsetY, offsetX + b.width * scaleX, offsetY + b.height * scaleY)
+                else RectF(offsetX, offsetY, offsetX + b.width, offsetY + b.height)
             }
         }
+        if (type == LayerType.ADJUSTMENT || type == LayerType.GROUP) return base
+        if (scaleX == 1f && scaleY == 1f) return base
+        val cx = base.centerX(); val cy = base.centerY()
+        val w = base.width() * scaleX; val h = base.height() * scaleY
+        return RectF(
+            min(cx - w / 2f, cx + w / 2f), min(cy - h / 2f, cy + h / 2f),
+            max(cx - w / 2f, cx + w / 2f), max(cy - h / 2f, cy + h / 2f)
+        )
     }
 
     fun textPaint(): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -231,7 +241,15 @@ class Document(
     var selectedId: String? = null,
     val paths: MutableList<SavedPath> = mutableListOf()
 ) {
-    fun selected(): Layer? = layers.firstOrNull { it.id == selectedId } ?: layers.lastOrNull()
+    /** Exact selection only: null means nothing is selected (deselected).
+     *  The old fallback to the last layer made unselect impossible and made
+     *  tools silently act on a layer that did not look selected. */
+    fun selected(): Layer? = layers.firstOrNull { it.id == selectedId }
+
+    /** Drop a stale selectedId (deleted layer / old project) to deselected. */
+    fun validateSelection() {
+        if (selectedId != null && layers.none { it.id == selectedId }) selectedId = null
+    }
 
     fun deepCopy(): Document = Document(
         id, name, width, height,
@@ -258,8 +276,9 @@ class Document(
             if (layer.type == LayerType.GROUP) continue
             val group = groupOf(layer)
             if (group != null && !group.visible) continue
-            val alpha = (layer.opacity.coerceIn(0, 100) * layer.fill.coerceIn(0, 100) / 100f * 255f / 100f)
-                .roundToInt().coerceIn(0, 255)
+            val groupAlpha = (group?.opacity?.coerceIn(0, 100) ?: 100) / 100f
+            val alpha = (layer.opacity.coerceIn(0, 100) * layer.fill.coerceIn(0, 100) / 100f *
+                groupAlpha * 255f / 100f).roundToInt().coerceIn(0, 255)
             if (alpha == 0) continue
 
             if (layer.type == LayerType.ADJUSTMENT) {
@@ -354,10 +373,17 @@ class Document(
                     if (Build.VERSION.SDK_INT >= 29) blendMode = paint.blendMode
                 }
                 val lines = layer.text.split("\n")
+                val maxW = lines.maxOfOrNull { tp.measureText(it) } ?: 0f
                 var y = layer.offsetY + layer.textSize
                 for (line in lines) {
-                    canvas.drawText(line, layer.offsetX, y, tp)
-                    y += layer.textSize * 1.25f
+                    val lineW = tp.measureText(line)
+                    val x = layer.offsetX + when (layer.textAlign) {
+                        1 -> (maxW - lineW) / 2f
+                        2 -> maxW - lineW
+                        else -> 0f
+                    }
+                    canvas.drawText(line, x, y, tp)
+                    y += layer.textSize * layer.lineSpacing.coerceIn(0.8f, 2.5f)
                 }
             }
             LayerType.SHAPE -> drawShape(canvas, layer, paint)
@@ -406,6 +432,7 @@ class Document(
 fun drawShape(canvas: Canvas, layer: Layer, basePaint: Paint) {
     val p = Paint(basePaint).apply {
         color = layer.shapeColor
+        alpha = basePaint.alpha
         style = Paint.Style.FILL
         colorFilter = basePaint.colorFilter
     }
@@ -491,6 +518,11 @@ class History(private val limit: Int = 25) {
     }
 
     fun clear() { undoStack.clear(); redoStack.clear() }
+
+    /** Drop the newest undo entry (Transform Cancel restores values itself). */
+    fun discardLastUndo() {
+        if (undoStack.isNotEmpty()) undoStack.removeLast()
+    }
 }
 
 /** Decode an image from a Uri with downsampling + EXIF rotation. Never throws OOM on huge photos. */
@@ -658,6 +690,7 @@ fun saveProject(context: Context, doc: Document): Boolean {
                 put("blend", layer.blend.name); put("adj", layer.adj.toJson())
                 put("text", layer.text); put("textSize", layer.textSize.toDouble())
                 put("textColor", layer.textColor); put("bold", layer.bold); put("serif", layer.serif)
+                put("textAlign", layer.textAlign); put("lineSpacing", layer.lineSpacing.toDouble())
                 put("maskEnabled", layer.maskEnabled)
                 put("rotation", layer.rotation.toDouble())
                 put("scaleX", layer.scaleX.toDouble()); put("scaleY", layer.scaleY.toDouble())
@@ -770,6 +803,8 @@ fun loadProject(context: Context, id: String): Document? {
                     textColor = lo.optInt("textColor", Color.WHITE),
                     bold = lo.optBoolean("bold", false),
                     serif = lo.optBoolean("serif", true),
+                    textAlign = lo.optInt("textAlign", 0).coerceIn(0, 2),
+                    lineSpacing = lo.optDouble("lineSpacing", 1.25).toFloat().coerceIn(0.8f, 2.5f),
                     mask = lo.optString("maskFile", "").takeIf { it.isNotEmpty() }?.let { mf ->
                         BitmapFactory.decodeFile(File(dir, mf).absolutePath)
                             ?.let { if (it.isMutable && it.config == Bitmap.Config.ARGB_8888) it
@@ -807,7 +842,8 @@ fun loadProject(context: Context, id: String): Document? {
             width = o.optInt("width", 1080).coerceIn(16, MAX_DOC_DIMENSION),
             height = o.optInt("height", 1080).coerceIn(16, MAX_DOC_DIMENSION),
             layers = layers,
-            selectedId = o.optString("selectedId", "").ifEmpty { layers.last().id },
+            selectedId = o.optString("selectedId", "")
+                .takeIf { id -> layers.any { it.id == id } },
             paths = paths
         )
     } catch (_: Exception) {

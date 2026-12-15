@@ -134,7 +134,16 @@ fun OptionsBar(
     bgColor: Color = Color.Black,
     onOpenColorPicker: () -> Unit = {},
     textSize: Float = 96f, hasTextLayer: Boolean = false,
-    onTextSizeStart: () -> Unit = {}, onTextSize: (Float) -> Unit = {}
+    onTextSizeStart: () -> Unit = {}, onTextSize: (Float) -> Unit = {},
+    // v0.4.0 tool upgrades
+    autoSelect: Boolean = true, onAutoSelect: (Boolean) -> Unit = {},
+    onNudge: (Float, Float) -> Unit = { _, _ -> },
+    brushSmoothing: Float = 35f, onBrushSmoothing: (Float) -> Unit = {},
+    onZoom100: () -> Unit = {},
+    onCancelCrop: () -> Unit = {},
+    onApplyTransform: () -> Unit = {}, onCancelTransform: () -> Unit = {},
+    onResetTransform: () -> Unit = {},
+    onResetWarp: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     Box(Modifier.fillMaxWidth().background(PsPanel2)) {
@@ -164,7 +173,10 @@ fun OptionsBar(
         }
         when (tool) {
             Tool.BRUSH, Tool.ERASER -> {
+                PsChip("[ −") { onBrushSize((brushSize - 5f).coerceAtLeast(1f)) }
                 MiniSlider("Size", brushSize, 1f..300f, "${brushSize.roundToInt()} px", onBrushSize)
+                PsChip("+ ]") { onBrushSize((brushSize + 5f).coerceAtMost(300f)) }
+                MiniSlider("Smooth", brushSmoothing, 0f..90f, "${brushSmoothing.roundToInt()}%", onBrushSmoothing)
                 MiniSlider("Hardness", brushHardness, 0f..100f, "${brushHardness.roundToInt()}%", onBrushHardness)
                 MiniSlider("Opacity", brushOpacity, 1f..100f, "${brushOpacity.roundToInt()}%", onBrushOpacity)
                 MiniSlider("Flow", brushFlow, 1f..100f, "${brushFlow.roundToInt()}%", onBrushFlow)
@@ -185,8 +197,24 @@ fun OptionsBar(
                     }
                 }
             }
-            Tool.MOVE -> Text("Layer ဆွဲရွှေ့ပါ · linked/group layer တွေ အတူရွှေ့ပါတယ်",
-                color = PsMuted, fontSize = 10.sp)
+            Tool.MOVE -> {
+                PsChip("Auto-select", active = autoSelect) { onAutoSelect(!autoSelect) }
+                Text("Nudge 1px", color = PsMuted, fontSize = 10.sp, maxLines = 1)
+                PsChip("←") { onNudge(-1f, 0f) }
+                PsChip("→") { onNudge(1f, 0f) }
+                PsChip("↑") { onNudge(0f, -1f) }
+                PsChip("↓") { onNudge(0f, 1f) }
+                Text("10px", color = PsMuted, fontSize = 10.sp, maxLines = 1)
+                PsChip("←←") { onNudge(-10f, 0f) }
+                PsChip("→→") { onNudge(10f, 0f) }
+                PsChip("↑↑") { onNudge(0f, -10f) }
+                PsChip("↓↓") { onNudge(0f, 10f) }
+                Text(
+                    if (autoSelect) "ပုံပေါ် နှိပ်ရင် အဲဒီ layer ရွေးမယ် · ဆွဲရွှေ့ပါ"
+                    else "Layer ဆွဲရွှေ့ပါ · linked/group အတူရွှေ့ပါတယ်",
+                    color = PsMuted, fontSize = 10.sp, lineHeight = 15.sp
+                )
+            }
             Tool.MARQUEE, Tool.LASSO -> {
                 if (tool == Tool.LASSO) {
                     PsChip("Lasso", active = selectMode == SelectMode.LASSO) { onSelectMode(SelectMode.LASSO) }
@@ -242,13 +270,18 @@ fun OptionsBar(
                 PsChip("Scale +") { onScaleLayer(1.1f) }
                 PsChip("Flip H") { onFlipLayer(true) }
                 PsChip("Flip V") { onFlipLayer(false) }
-                Text("တိကျတဲ့ တန်ဖိုးတွေ Properties မှာ ချိန်နိုင်ပါတယ်",
-                    color = PsMuted, fontSize = 10.sp)
+                PsChip("✓ Apply", active = true) { onApplyTransform() }
+                PsChip("✕ Cancel") { onCancelTransform() }
+                PsChip("Reset") { onResetTransform() }
+                Text("Apply မနှိပ်ခင် Cancel နဲ့ မူလအတိုင်း ပြန်ရနိုင်ပါတယ်",
+                    color = PsMuted, fontSize = 10.sp, lineHeight = 15.sp)
             }
             Tool.WARP -> {
                 MiniSlider("Bulge", warpBulge, -100f..100f, "${warpBulge.roundToInt()}", onWarpBulge)
                 MiniSlider("Twist", warpTwist, -100f..100f, "${warpTwist.roundToInt()}", onWarpTwist)
-                PsChip("Apply Warp", active = true) { onApplyWarp() }
+                PsChip("✓ Apply Warp", active = true) { onApplyWarp() }
+                PsChip("✕ Cancel") { onResetWarp() }
+                PsChip("Reset") { onResetWarp() }
                 MiniSlider("Liquify Size", liquifySize, 20f..400f, "${liquifySize.roundToInt()} px", onLiquifySize)
                 MiniSlider("Strength", liquifyStrength, 5f..100f, "${liquifyStrength.roundToInt()}%", onLiquifyStrength)
                 Text("Canvas ဆွဲရင် Liquify push", color = PsMuted, fontSize = 10.sp)
@@ -271,12 +304,16 @@ fun OptionsBar(
                     PsChip(label, active = cropRatio == ratio) { onCropRatio(ratio) }
                 }
                 PsChip(if (hasCrop) "✓ Apply Crop" else "Apply Crop", active = hasCrop) { onApplyCrop() }
+                PsChip("✕ Cancel") { onCancelCrop() }
+                Text("ဧရိယာ ဆွဲရွေးပြီးမှ Apply နှိပ်ပါ", color = PsMuted,
+                    fontSize = 10.sp, lineHeight = 15.sp)
             }
             Tool.EYEDROPPER -> {
                 Box(Modifier.size(22.dp).clip(RoundedCornerShape(4.dp)).background(fgColor)
                     .border(1.dp, PsLine, RoundedCornerShape(4.dp)))
                 Text("#%06X".format(fgColor.toArgb() and 0xFFFFFF), color = PsText, fontSize = 11.sp)
-                Text("Canvas ပေါ် နှိပ်ပြီး အရောင် ယူပါ", color = PsMuted, fontSize = 10.sp)
+                Text("Canvas ပေါ် ဖိဆွဲရင် အရောင် တိုက်ရိုက်ပြောင်းမယ် · လွှတ်ရင် ယူပြီးသား",
+                    color = PsMuted, fontSize = 10.sp, lineHeight = 15.sp)
             }
             Tool.GRADIENT -> {
                 ColorSwatches(fgColor, onFgColor)
@@ -306,9 +343,13 @@ fun OptionsBar(
                 color = PsMuted, fontSize = 10.sp)
             Tool.ZOOM -> {
                 PsChip("−") { onZoomOut() }
-                Text("${(zoom * 100).roundToInt()}%", color = Color.White, fontSize = 11.sp)
+                Text("${(zoom * 100).roundToInt()}%", color = Color.White, fontSize = 11.sp,
+                    maxLines = 1, softWrap = false)
                 PsChip("+") { onZoomIn() }
                 PsChip("Fit") { onZoomFit() }
+                PsChip("100%") { onZoom100() }
+                Text("Canvas နှိပ် = zoom in · ကြာကြာဖိ = zoom out",
+                    color = PsMuted, fontSize = 10.sp, lineHeight = 15.sp)
             }
         }
         Spacer(Modifier.width(6.dp))
@@ -363,7 +404,7 @@ fun ColorSwatches(current: Color, onPick: (Color) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
         Palette.forEach { c ->
             Box(
-                Modifier.size(20.dp).clip(CircleShape).background(c)
+                Modifier.size(26.dp).clip(CircleShape).background(c)
                     .border(if (c == current) 2.dp else 1.dp,
                         if (c == current) PsBlue else PsLine, CircleShape)
                     .clickable { onPick(c) }
@@ -549,7 +590,9 @@ fun LayersPanel(
     onSavePath: () -> Unit = {},
     onLoadPath: (SavedPath) -> Unit = {},
     onDeletePath: (SavedPath) -> Unit = {},
-    hasSelection: Boolean = false
+    hasSelection: Boolean = false,
+    onDeselect: () -> Unit = {},
+    onHint: (String) -> Unit = {}
 ) {
     var blendMenu by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(0) } // 0 Layers, 1 Channels, 2 Paths
@@ -572,7 +615,20 @@ fun LayersPanel(
                 }
             }
             Spacer(Modifier.weight(1f))
-            Text("${doc.layers.size} layers", color = PsMuted, fontSize = 10.sp)
+            if (sel != null) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(PsSelected)
+                        .border(1.dp, PsBlue, RoundedCornerShape(10.dp))
+                        .clickable { onDeselect() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text("✕ Deselect", color = Color.White, fontSize = 10.sp,
+                        maxLines = 1, softWrap = false)
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Text("${doc.layers.size} layers", color = PsMuted, fontSize = 10.sp,
+                maxLines = 1, softWrap = false)
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(PsBlue))
 
@@ -613,7 +669,9 @@ fun LayersPanel(
                 }
                 Spacer(Modifier.height(10.dp))
                 if (doc.paths.isEmpty()) {
-                    Text("Path မရှိသေးပါ", color = PsMuted, fontSize = 11.sp)
+                    Text("Path မရှိသေးပါ။ အရင် Lasso/Wand နဲ့ selection လုပ်ပြီး " +
+                        "\"Save Selection as Path\" နှိပ်ပါ။",
+                        color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp)
                 }
                 doc.paths.forEach { path ->
                     Row(
@@ -633,16 +691,33 @@ fun LayersPanel(
                         Text(path.name, color = PsText, fontSize = 12.sp,
                             modifier = Modifier.weight(1f))
                         PsChip("Load") { onLoadPath(path) }
-                        Icon(Icons.Filled.Delete, "Delete path", tint = Color(0xFF888888),
-                            modifier = Modifier.size(17.dp).clickable { onDeletePath(path) })
+                        Box(Modifier.size(40.dp).clickable { onDeletePath(path) },
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Delete, "Delete path",
+                                tint = Color(0xFF888888), modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
             return@Column
         }
 
-        // Blend / Opacity / Fill — two tidy rows, thin sliders
-        Column(
+        if (sel == null) {
+            Row(
+                Modifier.fillMaxWidth().background(Color(0xFF242424))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("○", color = PsBlue, fontSize = 14.sp)
+                Text("Layer ရွေးမထားပါ — အောက်က layer တစ်ခုကို နှိပ်ပြီး ရွေးပါ",
+                    color = PsText, fontSize = 11.sp, lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f))
+            }
+        }
+        // Blend / Opacity / Fill — two tidy rows, thin sliders (hidden when
+        // nothing is selected; the banner above explains what to do)
+        if (sel != null) Column(
             Modifier.fillMaxWidth().background(PsPanel)
                 .padding(horizontal = 10.dp, vertical = 2.dp)
         ) {
@@ -695,20 +770,39 @@ fun LayersPanel(
             .map { it.id }.toSet()
         val visibleLayers = doc.layers.asReversed()
             .filter { !(it.groupId != null && it.groupId in collapsedGroups) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().background(PsPanel)) {
+        if (doc.layers.isEmpty()) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().background(PsPanel)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Layer မရှိသေးပါ", color = Color.White, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("အောက်က + ခလုတ်နဲ့ Paint layer အသစ် ထည့်ပါ၊ " +
+                    "ဒါမှမဟုတ် ပုံ/စာသား layer ထည့်ပါ။",
+                    color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp)
+            }
+        }
+        else LazyColumn(Modifier.weight(1f).fillMaxWidth().background(PsPanel)) {
             items(visibleLayers, key = { it.id }) { layer ->
                 val isSel = layer.id == doc.selectedId
                 val indent = if (layer.groupId != null) 18.dp else 0.dp
                 Row(
-                    Modifier.fillMaxWidth().height(50.dp)
+                    Modifier.fillMaxWidth().height(54.dp)
                         .background(if (isSel) PsSelected else PsPanel)
                         .clickable { onSelect(layer.id) }
-                        .padding(start = 6.dp + indent, end = 8.dp),
+                        .padding(start = indent, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
-                        Modifier.size(38.dp).clickable { onToggleEye(layer) },
+                        Modifier.width(4.dp).fillMaxHeight()
+                            .background(if (isSel) PsBlue else Color.Transparent)
+                    )
+                    Box(
+                        Modifier.size(40.dp).clickable { onToggleEye(layer) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -720,8 +814,11 @@ fun LayersPanel(
                         )
                     }
                     if (layer.type == LayerType.GROUP) {
-                        Text(if (layer.groupExpanded) "▼" else "▶", color = PsMuted, fontSize = 11.sp,
-                            modifier = Modifier.clickable { onToggleGroup(layer) })
+                        Box(Modifier.size(40.dp).clickable { onToggleGroup(layer) },
+                            contentAlignment = Alignment.Center) {
+                            Text(if (layer.groupExpanded) "▼" else "▶",
+                                color = PsMuted, fontSize = 12.sp)
+                        }
                         Icon(Icons.Filled.Folder, "Group", tint = Color(0xFFD9A441),
                             modifier = Modifier.size(20.dp))
                     } else {
@@ -784,13 +881,16 @@ fun LayersPanel(
                         // Mask thumbnail (real when mask exists)
                         if (layer.mask != null) {
                             Box(
-                                Modifier.size(width = 29.dp, height = 29.dp)
+                                Modifier.size(40.dp).clickable { onMaskTap(layer) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                            Box(
+                                Modifier.size(width = 32.dp, height = 32.dp)
                                     .background(Color.White)
                                     .border(
                                         if (maskEdit && isSel) 2.dp else 1.dp,
                                         if (maskEdit && isSel) PsBlue else Color(0xFF555555)
                                     )
-                                    .clickable { onMaskTap(layer) }
                             ) {
                                 Image(
                                     bitmap = remember(layer.id, version, layer.mask) {
@@ -805,10 +905,12 @@ fun LayersPanel(
                                         modifier = Modifier.align(Alignment.Center))
                                 }
                             }
+                            }
                         }
                     }
                     Column(Modifier.weight(1f)) {
                         Text(layer.name, color = Color(0xFFE6E6E6), fontSize = 12.sp,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1, softWrap = false,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         Text(
@@ -818,13 +920,23 @@ fun LayersPanel(
                             color = PsMuted, fontSize = 9.sp
                         )
                     }
+                    if (isSel) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(PsBlue)
+                                .clickable { onDeselect() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✓", color = Color.White, fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
                     if (layer.effects.anyOn())
                         Text("fx", color = PsBlue, fontSize = 10.sp, fontStyle = FontStyle.Italic)
                     if (layer.linked)
                         Icon(Icons.Filled.Link, "Linked", tint = PsBlue,
                             modifier = Modifier.size(14.dp))
                     Box(
-                        Modifier.size(36.dp).clickable { onToggleLock(layer) },
+                        Modifier.size(40.dp).clickable { onToggleLock(layer) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -851,7 +963,10 @@ fun LayersPanel(
                 Icon(Icons.Filled.Link, "Link layer",
                     tint = if (sel?.linked == true) PsBlue else PsText,
                     modifier = Modifier.size(19.dp))
-            }) { sel?.let { onLinkToggle(it) } }
+            }) {
+                if (sel != null) onLinkToggle(sel)
+                else onHint("အရင် layer တစ်ခု ရွေးပါ")
+            }
             LayerFooterBtn({
                 Text("fx", color = if (sel?.effects?.anyOn() == true) PsBlue else PsText,
                     fontSize = 14.sp, fontStyle = FontStyle.Italic)
@@ -892,11 +1007,19 @@ fun LayersPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            PsChip("Duplicate") { onDuplicate() }
-            PsChip("▲ Up") { sel?.let { onMove(it, +1) } }
-            PsChip("▼ Down") { sel?.let { onMove(it, -1) } }
+            PsChip("Duplicate") {
+                if (sel != null) onDuplicate() else onHint("အရင် layer တစ်ခု ရွေးပါ")
+            }
+            PsChip("▲ Up") {
+                if (sel != null) onMove(sel, +1) else onHint("အရင် layer တစ်ခု ရွေးပါ")
+            }
+            PsChip("▼ Down") {
+                if (sel != null) onMove(sel, -1) else onHint("အရင် layer တစ်ခု ရွေးပါ")
+            }
             Spacer(Modifier.weight(1f))
-            PsChip("Rename") { sel?.let { onRename(it) } }
+            PsChip("Rename") {
+                if (sel != null) onRename(sel) else onHint("အရင် layer တစ်ခု ရွေးပါ")
+            }
         }
     }
 }
@@ -948,8 +1071,10 @@ fun AdjustPanel(
         ) {
             Text("Adjustments", color = Color.White, fontSize = 12.sp,
                 fontWeight = FontWeight.Bold)
-            Text(sel?.name ?: "", color = PsMuted, fontSize = 11.sp, maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(sel?.name ?: "Layer ရွေးမထားပါ", color = PsMuted, fontSize = 11.sp,
+                maxLines = 1, softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f))
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(PsBlue))
         Column(
@@ -958,8 +1083,14 @@ fun AdjustPanel(
         ) {
         Spacer(Modifier.height(8.dp))
         if (sel == null) {
-            Text("Layer ရွေးထားဖို့ လိုပါတယ်", color = PsMuted, fontSize = 11.sp,
-                lineHeight = 16.sp)
+            Text("Layer ရွေးမထားပါ။ Layers panel မှာ layer တစ်ခုကို နှိပ်ရွေးပြီးမှ " +
+                "adjustment ချိန်ပါ။", color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp)
+            return@Column
+        }
+        if (sel.type == LayerType.GROUP) {
+            Text("Group ကို တိုက်ရိုက် adjust လုပ်လို့ မရပါ။ Group ထဲက layer ကို " +
+                "ရွေးပါ၊ ဒါမှမဟုတ် Adjustment Layer ထည့်ပါ။",
+                color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp)
             return@Column
         }
         Text("Layer: ${sel.name} · non-destructive", color = PsMuted, fontSize = 10.sp)
@@ -1092,7 +1223,8 @@ fun PropertiesPanel(
     doc: Document, settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
     onChanged: () -> Unit, onBeforeChange: () -> Unit,
-    onRename: (Layer) -> Unit
+    onRename: (Layer) -> Unit,
+    onCanvasTransformed: () -> Unit = {}
 ) {
     val sel = doc.selected()
     Column(
@@ -1102,7 +1234,25 @@ fun PropertiesPanel(
         Text("Properties", color = Color.White, fontSize = 12.sp,
             fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
         if (sel == null) {
-            Text("Layer မရှိပါ", color = PsMuted, fontSize = 11.sp)
+            Spacer(Modifier.height(8.dp))
+            Text("Layer ရွေးမထားပါ။ Layers panel မှာ layer တစ်ခုကို နှိပ်ရွေးရင် " +
+                "သူ့ position / size / transform တွေ ဒီမှာ ပေါ်ပါမယ်။",
+                color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp)
+            Spacer(Modifier.height(14.dp))
+            Text("Canvas / Image", color = Color.White, fontSize = 11.sp,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                PsChip("Rotate 90°") {
+                    onBeforeChange(); transformCanvas(doc, "rotate90"); onCanvasTransformed()
+                }
+                PsChip("Flip H") {
+                    onBeforeChange(); transformCanvas(doc, "flipH"); onCanvasTransformed()
+                }
+                PsChip("Flip V") {
+                    onBeforeChange(); transformCanvas(doc, "flipV"); onCanvasTransformed()
+                }
+            }
             return@Column
         }
         Spacer(Modifier.height(6.dp))
@@ -1241,9 +1391,9 @@ fun PropertiesPanel(
         Spacer(Modifier.height(6.dp))
         var showResize by remember { mutableStateOf(0) } // 1=image, 2=canvas
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            PsChip("Rotate 90°") { onBeforeChange(); transformCanvas(doc, "rotate90"); onChanged() }
-            PsChip("Flip H") { onBeforeChange(); transformCanvas(doc, "flipH"); onChanged() }
-            PsChip("Flip V") { onBeforeChange(); transformCanvas(doc, "flipV"); onChanged() }
+            PsChip("Rotate 90°") { onBeforeChange(); transformCanvas(doc, "rotate90"); onCanvasTransformed() }
+            PsChip("Flip H") { onBeforeChange(); transformCanvas(doc, "flipH"); onCanvasTransformed() }
+            PsChip("Flip V") { onBeforeChange(); transformCanvas(doc, "flipV"); onCanvasTransformed() }
         }
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -1279,7 +1429,7 @@ fun PropertiesPanel(
                         resizeDocument(doc, rw.toIntOrNull() ?: doc.width,
                             rh.toIntOrNull() ?: doc.height, scaleContent = showResize == 1)
                         showResize = 0
-                        onChanged()
+                        onCanvasTransformed()
                     }) { Text("Apply", color = PsBlue, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
@@ -1331,6 +1481,8 @@ fun TextLayerDialog(layer: Layer, onDismiss: () -> Unit, onBeforeApply: () -> Un
     var color by remember(layer.id) { mutableStateOf(Color(layer.textColor)) }
     var bold by remember(layer.id) { mutableStateOf(layer.bold) }
     var serif by remember(layer.id) { mutableStateOf(layer.serif) }
+    var align by remember(layer.id) { mutableStateOf(layer.textAlign) }
+    var lineSpacing by remember(layer.id) { mutableFloatStateOf(layer.lineSpacing) }
 
     var showPicker by remember { mutableStateOf(false) }
     if (showPicker) {
@@ -1357,6 +1509,12 @@ fun TextLayerDialog(layer: Layer, onDismiss: () -> Unit, onBeforeApply: () -> Un
                     color = color, fontSize = 26.sp,
                     fontFamily = if (serif) FontFamily.Serif else FontFamily.SansSerif,
                     fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                    textAlign = when (align) {
+                        1 -> androidx.compose.ui.text.style.TextAlign.Center
+                        2 -> androidx.compose.ui.text.style.TextAlign.End
+                        else -> androidx.compose.ui.text.style.TextAlign.Start
+                    },
+                    lineHeight = (26f * lineSpacing).sp,
                     modifier = Modifier.fillMaxWidth()
                         .background(Color(0xFF1A1A1A)).padding(10.dp)
                 )
@@ -1376,6 +1534,16 @@ fun TextLayerDialog(layer: Layer, onDismiss: () -> Unit, onBeforeApply: () -> Un
                     PsChip("Sans", active = !serif) { serif = false }
                     PsChip("Bold", active = bold) { bold = !bold }
                 }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Align", color = PsMuted, fontSize = 11.sp)
+                    PsChip("Left", active = align == 0) { align = 0 }
+                    PsChip("Centre", active = align == 1) { align = 1 }
+                    PsChip("Right", active = align == 2) { align = 2 }
+                }
+                PsSliderRow("Line spacing", lineSpacing, 0.8f..2.5f,
+                    "%.2f".format(lineSpacing)) { lineSpacing = it }
             }
         },
         confirmButton = {
@@ -1386,6 +1554,8 @@ fun TextLayerDialog(layer: Layer, onDismiss: () -> Unit, onBeforeApply: () -> Un
                 layer.textColor = color.toArgb()
                 layer.bold = bold
                 layer.serif = serif
+                layer.textAlign = align
+                layer.lineSpacing = lineSpacing
                 if (layer.name.startsWith("Text")) {
                     layer.name = text.lines().firstOrNull()?.take(24)?.ifBlank { layer.name } ?: layer.name
                 }
@@ -1411,7 +1581,7 @@ fun ExportDialog(
     var busy by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         containerColor = PsPanel, shape = RoundedCornerShape(10.dp),
         title = { Text("Export", color = Color.White, fontSize = 15.sp) },
         text = {
@@ -1465,7 +1635,7 @@ fun ExportDialog(
                         }
                     }
                     PsButton("Share") {
-                        scope.launch {
+                        if (!busy) scope.launch {
                             val file = withContext(Dispatchers.IO) {
                                 val full = doc.composite()
                                 val f = writeShareFile(context, full, png, quality.roundToInt())
@@ -1496,7 +1666,7 @@ fun ExportDialog(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     PsChip("PNG + JPG") {
-                        scope.launch {
+                        if (!busy) scope.launch {
                             val names = withContext(Dispatchers.IO) {
                                 val full = doc.composite()
                                 val result = listOfNotNull(
@@ -1513,7 +1683,7 @@ fun ExportDialog(
                         }
                     }
                     PsChip("Poster+Thumb+Square") {
-                        scope.launch {
+                        if (!busy) scope.launch {
                             val sizes = listOf(1920 to 1080, 1280 to 720, 1080 to 1080)
                             var ok = 0
                             withContext(Dispatchers.IO) {
@@ -1534,7 +1704,7 @@ fun ExportDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     PsButton("Export PSD") {
-                        scope.launch {
+                        if (!busy) scope.launch {
                             val path = withContext(Dispatchers.IO) {
                                 saveProject(context, doc)
                                 exportPsd(context, doc)
@@ -1550,7 +1720,9 @@ fun ExportDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = PsBlue) }
+            TextButton(onClick = { if (!busy) onDismiss() }) {
+                Text("Close", color = PsBlue)
+            }
         }
     )
 }
@@ -1658,7 +1830,7 @@ fun MaskDialog(
                         "Mask မရှိသေးပါ။ Add လုပ်ရင် အဖြူ mask ပေါ်လာပြီး Brush နဲ့ အမည်း ဆေးရင် " +
                             "အဲဒီနေရာ ဖျောက်သွားပါမယ် (မူရင်းပုံ မပျက်)။"
                     else "Mask ရှိပါတယ်။ Brush tool နဲ့ ဆေးပါ — အမည်း = ဖျောက်၊ အဖြူ = ပြန်ပြ။",
-                    color = PsMuted, fontSize = 11.sp
+                    color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp
                 )
                 if (layer.mask == null) {
                     PsButton("Add Layer Mask", primary = true) { onAdd() }

@@ -135,3 +135,38 @@ Local: `./gradlew assembleDebug` (needs Android SDK 35 + network for AGP).
   preset thumbnails, 56dp rows, ellipsis everywhere.
 - Honest limits unchanged: background remover is colour-based (not AI),
   healing is a blend approximation, PSD is basic layered PSD.
+
+
+## v0.4.0 — collapsible bars, preview-only, selection fix, bug hunt
+
+- **Collapsible side tool bar + right dock**: chevron handle on each canvas
+  edge, tap or swipe to hide/show with width animation; canvas uses the full
+  width when hidden; FG/BG swatches travel with the tool bar.
+- **Preview-only mode**: Fullscreen button in the top bar shows the final
+  composite alone (exactly as export), all chrome hidden; pinch zoom/pan,
+  single tap toggles the minimal exit/zoom chip, double-tap Fit/100%,
+  checkerboard transparency toggle, Back exits preview only.
+- **Layer select/unselect fixed**: root cause was `Document.selected()`
+  falling back to the last layer, so deselect was impossible and tools acted
+  on a layer that did not look selected; mask-edit/clone/bg states also
+  survived layer switches, and the brush silently created+selected a new
+  paint layer. Now: exact selection only, tapping any layer row always
+  selects it, switching layers exits the previous layer's edit modes, and
+  unselect is explicit (selected row ✓, Layers header Deselect, selected-
+  layer chip ✕ above the canvas, or tap empty stage outside the document).
+  Tools with no/invalid layer show a clear Burmese hint.
+- **Tool upgrades**: Move auto-select (tap visible content) + 1px/10px nudge
+  buttons; brush smoothing slider + `[ −` / `+ ]` quick size; floating
+  selection action bar (Fill/Delete/Copy/Invert/Deselect); Crop and
+  Transform/Warp Apply/Cancel bars (Transform Cancel restores prior values);
+  text alignment (left/centre/right) + line spacing; Zoom tap centres on the
+  tap, long-press zooms out, Fit/100%; Eyedropper drag-samples live with a
+  hex readout; long-press any tool/dock icon for its name.
+- **Bug hunt fixes**: lasso polygon selection never marked dirty (Fill/Delete
+  dead), group delete left dangling groupIds, duplicate inserted at stack
+  end (could hide in a collapsed group), shape layers ignored opacity,
+  group opacity ignored, canvas rotate/flip offsets wrong for raster layers,
+  saved paths not following crop/resize/rotate, undo/history racing busy
+  background ops (busy could also stick forever on failure), no Back-button
+  handling, dialog state written during composition, stale selection after
+  undo/canvas transforms, process-death restore of the open document.

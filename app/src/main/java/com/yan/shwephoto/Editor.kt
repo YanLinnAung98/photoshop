@@ -10,12 +10,17 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +38,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -66,7 +73,11 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.AlertDialog
@@ -79,6 +90,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -117,6 +129,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -177,7 +190,7 @@ val Palette = listOf(
     Color(0xFF31A8FF), Color(0xFF1D4E89), Color(0xFF7A4A63), Color(0xFF8A8A8A)
 )
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditorScreen(
     initialDoc: Document,
@@ -255,6 +268,16 @@ fun EditorScreen(
     var bgFeather by remember { mutableFloatStateOf(2f) }
     var bgOriginal by remember { mutableStateOf<Bitmap?>(null) }
     var lassoPoints by remember { mutableStateOf(listOf<Pair<Float, Float>>()) }
+    // v0.4.0: collapsible chrome, preview mode, tool upgrades
+    var toolBarVisible by remember { mutableStateOf(true) }
+    var dockVisible by remember { mutableStateOf(true) }
+    var previewMode by remember { mutableStateOf(false) }
+    var autoSelect by remember { mutableStateOf(true) }
+    var brushSmoothing by remember { mutableFloatStateOf(35f) }
+    // Pending Transform session (Apply keeps, Cancel restores these values)
+    var transformOrig by remember { mutableStateOf<FloatArray?>(null) }
+    var transformLayerId by remember { mutableStateOf<String?>(null) }
+    var transformHistoryPushed by remember { mutableStateOf(false) }
 
     fun setFg(c: Color) {
         fgColor = c
@@ -277,15 +300,108 @@ fun EditorScreen(
     /** In-app snackbar-style message (short, above the panel) instead of Toast. */
     fun toast(msg: String) { message = msg }
 
+    /** Run a heavy op on Default with the busy indicator; always clears busy,
+     *  even on failure, so the canvas can never stay blocked. */
+    fun runBusy(label: String, block: suspend () -> Unit) {
+        if (busy != null) return
+        busy = label
+        scope.launch {
+            try { block() } catch (_: Exception) {
+                toast("လုပ်ဆောင်မှု မအောင်မြင်ပါ")
+            } catch (_: OutOfMemoryError) {
+                toast("Memory မလုံလောက်ပါ — document သေးအောင် လုပ်ကြည့်ပါ")
+            } finally { busy = null }
+        }
+    }
+
+    fun beginOverlay(target: Layer, isMask: Boolean, erase: Boolean, alpha: Float) {
+        var bmp = overlayBitmap
+        if (bmp == null || bmp.width != doc.width || bmp.height != doc.height) {
+            bmp = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+            overlayBitmap = bmp
+        } else {
+            bmp.eraseColor(0)
+        }
+        overlayTarget = target
+        overlayIsMask = isMask
+        overlayErase = erase
+        overlayAlpha = alpha.coerceIn(0f, 1f)
+        overlayVersion++
+    }
+
+    fun commitOverlay() {
+        val bmp = overlayBitmap
+        val target = overlayTarget
+        if (bmp != null && target != null) {
+            val dest = if (overlayIsMask) target.mask else target.bitmap
+            if (dest != null) {
+                val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG).apply {
+                    this.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    if (overlayErase) {
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                    }
+                }
+                AndroidCanvas(dest).drawBitmap(bmp, -target.offsetX, -target.offsetY, paint)
+            }
+            bmp.eraseColor(0)
+        }
+        overlayTarget = null
+        overlayVersion++
+    }
+
+    fun clearSelectionMask() {
+        selMask = null; selection = null; lassoPoints = emptyList(); selVersion++
+    }
+
+    /** Central layer selection: switching layers cleanly exits the previous
+     *  layer's mask-edit / clone-source / bg-refine / transform states, and
+     *  commits any in-flight stroke overlay first. id=null deselects. */
+    fun selectLayer(id: String?, announce: Boolean = false) {
+        if (overlayTarget != null) commitOverlay()
+        if (doc.selectedId != id) {
+            maskEdit = false
+            cloneSource = null
+            cloneSetSource = false
+            bgOriginal = null
+            transformOrig = null
+            transformLayerId = null
+            transformHistoryPushed = false
+        }
+        doc.selectedId = id
+        doc.validateSelection()
+        if (announce) {
+            val sel = doc.selected()
+            toast(
+                if (sel != null) "Layer ရွေးပြီးပါပြီ: ${sel.name}"
+                else "Layer ရွေးဖြုတ်ပြီးပါပြီ — Layers မှာ နှိပ်ပြီး ပြန်ရွေးနိုင်ပါတယ်"
+            )
+        }
+        bump()
+    }
+
+    fun deselectLayer() = selectLayer(null, announce = true)
+
+    /** Why the current tool cannot act on the selected layer, or null if OK.
+     *  Shown as a clear Burmese hint instead of silently doing nothing. */
+    fun rasterTargetProblem(): String? {
+        val sel = doc.selected()
+            ?: return "Layer ရွေးမထားပါ — Layers panel မှာ layer တစ်ခု အရင်ရွေးပါ"
+        if (sel.locked) return "\"${sel.name}\" က lock ချထားပါတယ် — lock ခလုတ် နှိပ်ပြီး ဖွင့်ပါ"
+        return when (sel.type) {
+            LayerType.TEXT, LayerType.SHAPE, LayerType.ADJUSTMENT, LayerType.GROUP ->
+                "\"${sel.name}\" (${sel.typeLabel()}) ပေါ် တိုက်ရိုက် ဆေးဆွဲလို့ မရပါ — " +
+                    "Paint layer အသစ် (+) ထည့်ပြီး အဲဒီပေါ် ဆွဲပါ"
+            else -> if (sel.bitmap == null) "ဒီ layer မှာ ပုံ မရှိပါ" else null
+        }
+    }
+
     fun applyFeatherToSelection() {
         val m = selMask
         if (m != null && featherAmt > 0f && busy == null) {
             val amount = featherAmt.roundToInt()
-            busy = "Feather…"
-            scope.launch {
+            runBusy("Feather…") {
                 withContext(Dispatchers.Default) { m.feather(amount) }
                 selVersion++
-                busy = null
                 toast("Feather $amount px အသုံးချပြီးပါပြီ")
             }
         }
@@ -330,6 +446,27 @@ fun EditorScreen(
         val snapshot = doc.deepCopy()
         withContext(Dispatchers.IO) { saveProject(context, snapshot) }
     }
+    // Save when leaving the editor (back / process death path) so Recent
+    // Files always holds the latest state.
+    val latestDoc by rememberUpdatedState(doc)
+    DisposableEffect(Unit) {
+        onDispose {
+            val snapshot = latestDoc.deepCopy()
+            // Fresh scope: the composition scope is already being cancelled.
+            CoroutineScope(Dispatchers.IO).launch { saveProject(context, snapshot) }
+        }
+    }
+    // Switching tools mid-stroke: commit the overlay, drop half-drawn lasso.
+    LaunchedEffect(tool) {
+        if (overlayTarget != null) { commitOverlay(); bump() }
+        if (tool != Tool.LASSO) lassoPoints = emptyList()
+        if (tool != Tool.TRANSFORM && transformOrig != null) {
+            // Leaving Transform applies it (Cancel only while in the tool).
+            transformOrig = null; transformLayerId = null
+            transformHistoryPushed = false
+        }
+        brushCursor = null
+    }
 
     val addImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -357,74 +494,53 @@ fun EditorScreen(
                         offsetY = (doc.height - placed.height) / 2f
                     )
                     doc.layers.add(layer)
-                    doc.selectedId = layer.id
-                    bump()
+                    selectLayer(layer.id)
                 }
             }
         }
     }
 
+    /** Raster layer the brush/eraser/gradient may paint on, or null.
+     *  Never silently creates/selects a different layer (that confused
+     *  selection in v0.3); callers show rasterTargetProblem() as a hint. */
     fun ensurePaintLayer(): Layer? {
-        val sel = doc.selected()
-        if (sel != null && sel.type != LayerType.TEXT && !sel.locked && sel.bitmap != null) return sel
-        val layer = blankPaintLayer("Paint ${doc.layers.size + 1}", doc.width, doc.height)
-        doc.layers.add(layer)
-        doc.selectedId = layer.id
-        return layer
-    }
-
-    fun beginOverlay(target: Layer, isMask: Boolean, erase: Boolean, alpha: Float) {
-        var bmp = overlayBitmap
-        if (bmp == null || bmp.width != doc.width || bmp.height != doc.height) {
-            bmp = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
-            overlayBitmap = bmp
-        } else {
-            bmp.eraseColor(0)
-        }
-        overlayTarget = target
-        overlayIsMask = isMask
-        overlayErase = erase
-        overlayAlpha = alpha.coerceIn(0f, 1f)
-        overlayVersion++
-    }
-
-    fun commitOverlay() {
-        val bmp = overlayBitmap
-        val target = overlayTarget
-        if (bmp != null && target != null) {
-            val dest = if (overlayIsMask) target.mask else target.bitmap
-            if (dest != null) {
-                val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG).apply {
-                    this.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
-                    if (overlayErase) {
-                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-                    }
-                }
-                AndroidCanvas(dest).drawBitmap(bmp, -target.offsetX, -target.offsetY, paint)
-            }
-            bmp.eraseColor(0)
-        }
-        overlayTarget = null
-        overlayVersion++
+        if (rasterTargetProblem() != null) return null
+        return doc.selected()
     }
 
     fun clearStaleSelection() {
         val m = selMask
         if (m != null && (m.width != doc.width || m.height != doc.height)) {
-            selMask = null; selection = null; selVersion++
+            clearSelectionMask()
         }
         if (overlayTarget != null) commitOverlay()
+        doc.validateSelection()
+    }
+    /** After undo/redo/history-jump/canvas-transform the marching-ants
+     *  selection no longer matches the document: clear it, exit edit modes. */
+    fun afterDocReplaced() {
+        clearSelectionMask()
+        cropRect = null
+        maskEdit = false
+        cloneSource = null; cloneSetSource = false
+        bgOriginal = null
+        transformOrig = null; transformLayerId = null; transformHistoryPushed = false
+        if (overlayTarget != null) commitOverlay()
+        doc.validateSelection()
+        bump()
     }
     fun doUndo() {
+        if (busy != null) { toast("လုပ်ဆောင်နေဆဲပါ — ပြီးမှ Undo လုပ်ပါ"); return }
         val prev = history.undo(doc)
         if (prev != null) {
-            doc = prev; clearStaleSelection(); bgOriginal = null; bump()
+            doc = prev; afterDocReplaced()
         } else toast("Undo လုပ်စရာ မရှိတော့ပါ")
     }
     fun doRedo() {
+        if (busy != null) { toast("လုပ်ဆောင်နေဆဲပါ — ပြီးမှ Redo လုပ်ပါ"); return }
         val next = history.redo(doc)
         if (next != null) {
-            doc = next; clearStaleSelection(); bgOriginal = null; bump()
+            doc = next; afterDocReplaced()
         } else toast("Redo လုပ်စရာ မရှိတော့ပါ")
     }
 
@@ -448,7 +564,188 @@ fun EditorScreen(
         return Offset((p.x - o.x) / s, (p.y - o.y) / s)
     }
 
+
+    // --- selection actions (shared by options bar + floating action bar) ----
+    fun selectionProblem(): String? {
+        if (selMask == null || selMask!!.isEmpty())
+            return "အရင် selection လုပ်ပါ (Marquee / Lasso / Wand)"
+        return rasterTargetProblem()
+    }
+    fun fillSelection() {
+        val problem = selectionProblem()
+        val sel = doc.selected(); val m = selMask
+        if (problem == null && sel?.bitmap != null && m != null) {
+            history.push(doc, "Fill selection")
+            val color = fgColor.toArgb()
+            runBusy("Fill…") {
+                withContext(Dispatchers.Default) {
+                    selectionFill(sel, m, color, delete = false)
+                }
+                bump()
+            }
+        } else toast(problem ?: "Selection + raster layer လိုပါတယ်")
+    }
+    fun deleteSelectionPixels() {
+        val problem = selectionProblem()
+        val sel = doc.selected(); val m = selMask
+        if (problem == null && sel?.bitmap != null && m != null) {
+            history.push(doc, "Delete selection")
+            runBusy("Delete…") {
+                withContext(Dispatchers.Default) {
+                    selectionFill(sel, m, 0, delete = true)
+                }
+                bump()
+            }
+        } else toast(problem ?: "Selection + raster layer လိုပါတယ်")
+    }
+    fun copySelectionToLayer() {
+        val sel = doc.selected(); val m = selMask
+        if (sel != null && m != null && !m.isEmpty()) {
+            runBusy("Copy selection…") {
+                val newLayer = withContext(Dispatchers.Default) {
+                    selectionToLayer(doc, sel, m)
+                }
+                if (newLayer != null) {
+                    history.push(doc, "Copy selection to layer")
+                    val idx = doc.layers.indexOf(sel)
+                    doc.layers.add((idx + 1).coerceIn(0, doc.layers.size), newLayer)
+                    selectLayer(newLayer.id)
+                    toast("Selection ကို layer အသစ် လုပ်ပြီးပါပြီ")
+                } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
+            }
+        } else toast("Selection အရင် လုပ်ပါ")
+    }
+    fun invertSelection() {
+        val m = selMask ?: SelectionMask(doc.width, doc.height).also { selMask = it }
+        m.invert(); selVersion++
+    }
+    fun applyCropNow() {
+        val r = cropRect
+        if (r != null && r.width() >= 16 && r.height() >= 16) {
+            history.push(doc, "Crop")
+            runBusy("Crop…") {
+                withContext(Dispatchers.Default) { applyCrop(doc, r) }
+                cropRect = null
+                clearSelectionMask()
+                zoom = 1f; pan = Offset.Zero
+                doc.validateSelection()
+                bump()
+            }
+        } else toast("Crop ဧရိယာ အရင် ဆွဲရွေးပါ")
+    }
+
+    // --- pending Transform session -------------------------------------------
+    fun beginTransformIfNeeded(sel: Layer) {
+        if (transformLayerId != sel.id || transformOrig == null) {
+            transformLayerId = sel.id
+            transformOrig = floatArrayOf(
+                sel.offsetX, sel.offsetY, sel.rotation, sel.scaleX, sel.scaleY
+            )
+            transformHistoryPushed = false
+        }
+        if (!transformHistoryPushed) {
+            history.push(doc, "Transform layer")
+            transformHistoryPushed = true
+        }
+    }
+    fun applyTransformSession() {
+        transformOrig = null; transformLayerId = null; transformHistoryPushed = false
+        toast("Transform အတည်ပြုပြီးပါပြီ")
+        bump()
+    }
+    fun cancelTransformSession() {
+        val sel = doc.selected()
+        val orig = transformOrig
+        if (sel != null && orig != null && transformLayerId == sel.id) {
+            sel.offsetX = orig[0]; sel.offsetY = orig[1]
+            sel.rotation = orig[2]; sel.scaleX = orig[3]; sel.scaleY = orig[4]
+            if (transformHistoryPushed) history.discardLastUndo()
+            toast("Transform ပယ်ဖျက်ပြီး မူလအတိုင်း ပြန်ထားပြီးပါပြီ")
+        } else toast("ပယ်ဖျက်စရာ Transform မရှိပါ")
+        transformOrig = null; transformLayerId = null; transformHistoryPushed = false
+        bump()
+    }
+    fun resetTransformSession() {
+        val sel = doc.selected()
+        if (sel == null) { toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"); return }
+        beginTransformIfNeeded(sel)
+        sel.rotation = 0f; sel.scaleX = 1f; sel.scaleY = 1f
+        bump()
+    }
+
+    /** Topmost visible layer whose content is under [docPos] (Move auto-select). */
+    fun topLayerAt(docPos: Offset): Layer? {
+        for (layer in doc.layers.asReversed()) {
+            if (!layer.visible) continue
+            if (layer.type == LayerType.GROUP || layer.type == LayerType.ADJUSTMENT) continue
+            val group = doc.groupOf(layer)
+            if (group != null && !group.visible) continue
+            val b = layer.bounds(doc.width, doc.height)
+            if (!b.contains(docPos.x, docPos.y)) continue
+            val bmp = layer.bitmap
+            if (bmp != null && layer.type != LayerType.TEXT && layer.type != LayerType.SHAPE) {
+                // Sample alpha (rotation ignored for hit-test; bounds already checked)
+                val lx = ((docPos.x - b.left) / b.width().coerceAtLeast(1f) * bmp.width)
+                    .roundToInt().coerceIn(0, bmp.width - 1)
+                val ly = ((docPos.y - b.top) / b.height().coerceAtLeast(1f) * bmp.height)
+                    .roundToInt().coerceIn(0, bmp.height - 1)
+                try {
+                    if (AndroidColor.alpha(bmp.getPixel(lx, ly)) < 16) continue
+                } catch (_: Exception) { }
+            }
+            return layer
+        }
+        return null
+    }
+
+    fun nudgeSelected(dx: Float, dy: Float) {
+        val sel = doc.selected()
+        if (sel == null) { toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"); return }
+        if (sel.locked) { toast("\"${sel.name}\" lock ချထားပါတယ်"); return }
+        history.push(doc, "Nudge layer")
+        sel.offsetX += dx; sel.offsetY += dy
+        doc.layers.forEach { other ->
+            if (other.id != sel.id && !other.locked &&
+                ((sel.linked && other.linked) ||
+                    (sel.type == LayerType.GROUP && other.groupId == sel.id))
+            ) {
+                other.offsetX += dx; other.offsetY += dy
+            }
+        }
+        bump()
+    }
+
     val density = LocalDensity.current.density
+    val toolBarWidth by animateDpAsState(
+        if (toolBarVisible) 46.dp else 0.dp, label = "toolBarWidth"
+    )
+    val dockWidth by animateDpAsState(
+        if (dockVisible) 44.dp else 0.dp, label = "dockWidth"
+    )
+
+    BackHandler(enabled = previewMode) { previewMode = false }
+    BackHandler(enabled = !previewMode) {
+        when {
+            busy != null -> toast("လုပ်ဆောင်နေဆဲပါ — ပြီးမှ ထွက်ပါ")
+            maskEdit -> { maskEdit = false; toast("Mask Edit ပိတ်ပြီးပါပြီ") }
+            selMask?.isEmpty() == false -> clearSelectionMask()
+            cropRect != null -> cropRect = null
+            else -> {
+                val snapshot = doc.deepCopy()
+                scope.launch(Dispatchers.IO) { saveProject(context, snapshot) }
+                onBack()
+            }
+        }
+    }
+
+    if (previewMode) {
+        PreviewScreen(
+            doc = doc, version = version, checkerTile = checkerTile,
+            onExit = { previewMode = false }
+        )
+        return
+    }
+
     Column(
         Modifier.fillMaxSize().background(PsPanel)
             .statusBarsPadding().navigationBarsPadding().background(PsBg)
@@ -485,23 +782,30 @@ fun EditorScreen(
             }
             Box(
                 Modifier.size(40.dp)
-                    .clickable(enabled = history.canUndo) { doUndo() },
+                    .clickable(enabled = history.canUndo && busy == null) { doUndo() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.AutoMirrored.Filled.Undo, "Undo",
-                    tint = if (history.canUndo) PsText else Color(0xFF4D4D4D),
+                    tint = if (history.canUndo && busy == null) PsText else Color(0xFF4D4D4D),
                     modifier = Modifier.size(20.dp))
             }
             Box(
                 Modifier.size(40.dp)
-                    .clickable(enabled = history.canRedo) { doRedo() },
+                    .clickable(enabled = history.canRedo && busy == null) { doRedo() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.AutoMirrored.Filled.Redo, "Redo",
-                    tint = if (history.canRedo) PsText else Color(0xFF4D4D4D),
+                    tint = if (history.canRedo && busy == null) PsText else Color(0xFF4D4D4D),
                     modifier = Modifier.size(20.dp))
             }
-            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier.size(40.dp).clickable { previewMode = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Fullscreen, "Preview only", tint = PsText,
+                    modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(2.dp))
             Box(
                 Modifier.clip(RoundedCornerShape(5.dp)).background(PsBlue)
                     .clickable {
@@ -530,69 +834,41 @@ fun EditorScreen(
             brushHardness = brushHardness, onBrushHardness = { brushHardness = it },
             brushOpacity = brushOpacity, onBrushOpacity = { brushOpacity = it },
             brushFlow = brushFlow, onBrushFlow = { brushFlow = it },
+            brushSmoothing = brushSmoothing, onBrushSmoothing = { brushSmoothing = it },
+            autoSelect = autoSelect, onAutoSelect = { autoSelect = it },
+            onNudge = { dx, dy -> nudgeSelected(dx, dy) },
             zoom = zoom,
             onZoomIn = { zoom = (zoom * 1.25f).coerceAtMost(8f) },
             onZoomOut = { zoom = (zoom / 1.25f).coerceAtLeast(0.1f) },
             onZoomFit = { zoom = 1f; pan = Offset.Zero },
+            onZoom100 = {
+                val fit = fitScale()
+                if (fit > 0f) zoom = (1f / fit).coerceIn(0.1f, 8f)
+                pan = Offset.Zero
+            },
             selection = selMask?.bounds() ?: selection,
-            onFillSelection = {
-                val sel = doc.selected(); val m = selMask
-                if (sel?.bitmap != null && m != null && !m.isEmpty() && !sel.locked && busy == null) {
-                    history.push(doc, "Fill selection")
-                    val color = fgColor.toArgb()
-                    busy = "Fill…"
-                    scope.launch {
-                        withContext(Dispatchers.Default) {
-                            selectionFill(sel, m, color, delete = false)
-                        }
-                        busy = null; bump()
-                    }
-                } else toast("Selection + raster layer လိုပါတယ်")
-            },
-            onDeleteSelection = {
-                val sel = doc.selected(); val m = selMask
-                if (sel?.bitmap != null && m != null && !m.isEmpty() && !sel.locked && busy == null) {
-                    history.push(doc, "Delete selection")
-                    busy = "Delete…"
-                    scope.launch {
-                        withContext(Dispatchers.Default) {
-                            selectionFill(sel, m, 0, delete = true)
-                        }
-                        busy = null; bump()
-                    }
-                } else toast("Selection + raster layer လိုပါတယ်")
-            },
+            onFillSelection = { fillSelection() },
+            onDeleteSelection = { deleteSelectionPixels() },
             cropRatio = cropRatio, onCropRatio = { cropRatio = it },
             hasCrop = cropRect != null,
-            onApplyCrop = {
-                val r = cropRect
-                if (r != null && r.width() >= 16 && r.height() >= 16 && busy == null) {
-                    history.push(doc, "Crop")
-                    busy = "Crop…"
-                    scope.launch {
-                        withContext(Dispatchers.Default) { applyCrop(doc, r) }
-                        cropRect = null; selection = null; selMask = null; selVersion++
-                        zoom = 1f; pan = Offset.Zero
-                        busy = null; bump()
-                    }
-                } else toast("Crop ဧရိယာ အရင် ဆွဲရွေးပါ")
-            },
+            onApplyCrop = { applyCropNow() },
+            onCancelCrop = { cropRect = null; toast("Crop ပယ်ဖျက်ပြီးပါပြီ") },
             gradientToTransparent = gradientToTransparent,
             onGradientToTransparent = { gradientToTransparent = it },
             onApplyGradient = {
-                history.push(doc, "Gradient")
                 val layer = ensurePaintLayer()
                 if (layer?.bitmap != null) {
+                    history.push(doc, "Gradient")
                     applyGradient(
                         layer, fgColor.toArgb(),
                         if (gradientToTransparent) null else bgColor.toArgb()
                     )
                     bump()
-                }
+                } else toast(rasterTargetProblem() ?: "Raster layer ရွေးထားဖို့ လိုပါတယ်")
             },
             onEditText = {
                 if (doc.selected()?.type == LayerType.TEXT) showTextDialog = true
-                else toast("Canvas ပေါ် နှိပ်ပြီး စာသား ထည့်ပါ")
+                else toast("Text layer ရွေးပါ၊ ဒါမှမဟုတ် Canvas ပေါ် နှိပ်ပြီး စာသား အသစ် ထည့်ပါ")
             },
             settings = settings, onSettingsChange = onSettingsChange,
             selectMode = selectMode, onSelectMode = { selectMode = it },
@@ -600,33 +876,14 @@ fun EditorScreen(
             featherAmt = featherAmt, onFeather = { featherAmt = it },
             onApplyFeather = { applyFeatherToSelection() },
             hasSelection = selMask?.isEmpty() == false,
-            onInvertSelection = {
-                val m = selMask ?: SelectionMask(doc.width, doc.height).also { selMask = it }
-                m.invert(); selVersion++
-            },
+            onInvertSelection = { invertSelection() },
             onSelectAll = {
                 val m = SelectionMask(doc.width, doc.height).apply { selectAll() }
                 selMask = m; selection = RectF(0f, 0f, doc.width.toFloat(), doc.height.toFloat())
                 selVersion++
             },
-            onClearSelection = { selMask = null; selection = null; selVersion++ },
-            onCopySelection = {
-                val sel = doc.selected(); val m = selMask
-                if (sel != null && m != null && !m.isEmpty() && busy == null) {
-                    busy = "Copy selection…"
-                    scope.launch {
-                        val newLayer = withContext(Dispatchers.Default) {
-                            selectionToLayer(doc, sel, m)
-                        }
-                        busy = null
-                        if (newLayer != null) {
-                            history.push(doc, "Copy selection to layer")
-                            doc.layers.add(newLayer); doc.selectedId = newLayer.id; bump()
-                            toast("Selection ကို layer အသစ် လုပ်ပြီးပါပြီ")
-                        } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
-                    }
-                } else toast("Selection အရင် လုပ်ပါ")
-            },
+            onClearSelection = { clearSelectionMask() },
+            onCopySelection = { copySelectionToLayer() },
             healing = healing, onHealing = { healing = it },
             cloneSetSource = cloneSetSource, onCloneSetSource = { cloneSetSource = it },
             hasCloneSource = cloneSource != null,
@@ -634,20 +891,25 @@ fun EditorScreen(
             warpBulge = warpBulge, onWarpBulge = { warpBulge = it },
             warpTwist = warpTwist, onWarpTwist = { warpTwist = it },
             onApplyWarp = {
+                val problem = rasterTargetProblem()
                 val sel = doc.selected()
-                if (sel?.bitmap != null && !sel.locked && busy == null) {
+                if (problem == null && sel?.bitmap != null) {
                     history.push(doc, "Warp")
                     val src = sel.bitmap!!
                     val bulge = warpBulge; val twist = warpTwist
-                    busy = "Warp…"
-                    scope.launch {
+                    runBusy("Warp…") {
                         sel.bitmap = withContext(Dispatchers.Default) {
                             warpBitmap(src, bulge, twist)
                         }
-                        busy = null; bump()
+                        warpBulge = 0f; warpTwist = 0f
+                        bump()
                         toast("Warp အသုံးချပြီးပါပြီ")
                     }
-                } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
+                } else toast(problem ?: "Raster layer ရွေးထားဖို့ လိုပါတယ်")
+            },
+            onResetWarp = {
+                warpBulge = 0f; warpTwist = 0f
+                toast("Warp slider တွေ reset လုပ်ပြီးပါပြီ")
             },
             liquifySize = liquifySize, onLiquifySize = { liquifySize = it },
             liquifyStrength = liquifyStrength, onLiquifyStrength = { liquifyStrength = it },
@@ -658,32 +920,47 @@ fun EditorScreen(
             bgTolerance = bgTolerance, onBgTolerance = { bgTolerance = it },
             bgFeather = bgFeather, onBgFeather = { bgFeather = it },
             onRotateLayer = { deg ->
-                doc.selected()?.let { sel ->
-                    history.push(doc, "Rotate layer")
-                    sel.rotation += deg; bump()
-                }
+                val sel = doc.selected()
+                if (sel == null) toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ")
+                else { beginTransformIfNeeded(sel); sel.rotation += deg; bump() }
             },
             onScaleLayer = { f ->
-                doc.selected()?.let { sel ->
-                    history.push(doc, "Scale layer")
-                    sel.scaleX = (sel.scaleX * f).coerceIn(0.05f, 8f)
-                    sel.scaleY = (sel.scaleY * f).coerceIn(0.05f, 8f)
+                val sel = doc.selected()
+                if (sel == null) toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ")
+                else {
+                    beginTransformIfNeeded(sel)
+                    sel.scaleX = (sel.scaleX * f).let {
+                        if (it >= 0) it.coerceIn(0.05f, 8f) else it.coerceIn(-8f, -0.05f)
+                    }
+                    sel.scaleY = (sel.scaleY * f).let {
+                        if (it >= 0) it.coerceIn(0.05f, 8f) else it.coerceIn(-8f, -0.05f)
+                    }
                     bump()
                 }
             },
             onFlipLayer = { horizontal ->
-                doc.selected()?.let { sel ->
-                    history.push(doc, "Flip layer")
+                val sel = doc.selected()
+                if (sel == null) toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ")
+                else {
+                    beginTransformIfNeeded(sel)
                     if (horizontal) sel.scaleX = -sel.scaleX else sel.scaleY = -sel.scaleY
                     bump()
                 }
-            }
+            },
+            onApplyTransform = { applyTransformSession() },
+            onCancelTransform = { cancelTransformSession() },
+            onResetTransform = { resetTransformSession() }
         )
 
         // ---- Workspace ------------------------------------------------------
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
         Row(Modifier.fillMaxSize()) {
-            // Left tool bar (opaque, canvas can never draw over it)
+            // Left tool bar (opaque, canvas can never draw over it).
+            // Collapsible: width animates to 0, canvas takes the full width.
+            Box(
+                Modifier.width(toolBarWidth).fillMaxHeight()
+                    .background(Color(0xFF2E2E2E)).clipToBounds()
+            ) {
             Column(
                 Modifier.width(46.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
             ) {
@@ -693,9 +970,12 @@ fun EditorScreen(
                     Tool.entries.forEach { t ->
                         val active = tool == t
                         Box(
-                            Modifier.fillMaxWidth().height(42.dp)
+                            Modifier.fillMaxWidth().height(44.dp)
                                 .background(if (active) Color(0xFF454545) else Color.Transparent)
-                                .clickable { tool = t },
+                                .combinedClickable(
+                                    onClick = { tool = t },
+                                    onLongClick = { tool = t; toast(t.label) }
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             if (active) Box(
@@ -735,6 +1015,7 @@ fun EditorScreen(
                     )
                 }
             }
+            }
 
             // Canvas stage — strictly clipped to its bounds so artwork can
             // never paint over the tool bar / dock when zoomed or panned.
@@ -756,6 +1037,10 @@ fun EditorScreen(
                                 var lastDoc = toDoc(startPos)
                                 val startDoc = lastDoc
                                 var moved = 0f
+                                val downTime = System.currentTimeMillis()
+                                var smoothDoc: Offset? = null
+                                var hintShown = false
+                                var autoSelectDone = false
                                 var strokeStarted = false
                                 var strokeSnapshot: Bitmap? = null
                                 var compositeSnapshot: Bitmap? = null
@@ -768,7 +1053,7 @@ fun EditorScreen(
                                 strokeActive = true
                                 if (tool == Tool.BRUSH || tool == Tool.ERASER ||
                                     tool == Tool.CLONE || tool == Tool.WARP ||
-                                    tool == Tool.BGREMOVE
+                                    tool == Tool.BGREMOVE || tool == Tool.EYEDROPPER
                                 ) brushCursor = startPos
 
                                 fun isTopVisible(layer: Layer): Boolean =
@@ -778,125 +1063,82 @@ fun EditorScreen(
 
                                 fun beginStrokeIfNeeded() {
                                     if (strokeStarted) return
-                                    strokeStarted = true
-                                    when (tool) {
-                                        Tool.BRUSH -> history.push(doc, if (maskEdit) "Paint mask" else "Brush")
-                                        Tool.ERASER -> history.push(doc, "Eraser")
-                                        Tool.MOVE -> history.push(doc, "Move layer")
-                                        Tool.CLONE -> history.push(doc, if (healing) "Healing brush" else "Clone stamp")
-                                        Tool.WARP -> history.push(doc, "Liquify")
-                                        Tool.BGREMOVE -> history.push(doc, "Background refine")
-                                        else -> {}
-                                    }
-                                    val sel = doc.selected()
-                                    strokeSnapshot = sel?.bitmap
-                                        ?.copy(Bitmap.Config.ARGB_8888, true)
-                                    if (tool == Tool.LASSO && selectMode == SelectMode.QUICK) {
-                                        compositeSnapshot = doc.composite()
-                                        if (selMask == null || selMask!!.width != doc.width ||
-                                            selMask!!.height != doc.height
-                                        ) {
-                                            selMask = SelectionMask(doc.width, doc.height)
+                                    val problem = when (tool) {
+                                        Tool.BRUSH, Tool.ERASER -> when {
+                                            maskEdit && doc.selected()?.mask != null -> null
+                                            maskEdit ->
+                                                "Mask Edit ဖွင့်ထားပေမယ့် ဒီ layer မှာ mask မရှိပါ — " +
+                                                    "Mask Edit ပိတ်ပါ၊ ဒါမှမဟုတ် mask ထည့်ပါ"
+                                            else -> rasterTargetProblem()
                                         }
-                                    }
-                                    if (tool == Tool.BGREMOVE && bgOriginal == null) {
-                                        bgOriginal = sel?.bitmap
-                                            ?.copy(Bitmap.Config.ARGB_8888, true)
-                                    }
-                                    // Brush/eraser/mask paint into the overlay when
-                                    // the target is the top layer: zero recomposite
-                                    // per move, commit on stroke end.
-                                    if (tool == Tool.BRUSH || tool == Tool.ERASER) {
-                                        if (maskEdit && sel?.mask != null) {
-                                            beginOverlay(
-                                                sel, isMask = true, erase = false,
-                                                alpha = brushOpacity / 100f
-                                            )
-                                        } else {
-                                            val layer = ensurePaintLayer()
-                                            if (layer != null && isTopVisible(layer)) {
-                                                beginOverlay(
-                                                    layer, isMask = false,
-                                                    erase = tool == Tool.ERASER,
-                                                    alpha = brushOpacity * brushFlow / 10000f
-                                                )
+                                        Tool.CLONE -> when {
+                                            rasterTargetProblem() != null ->
+                                                rasterTargetProblem()
+                                            !cloneSetSource && cloneSource == null ->
+                                                "အရင် Set Source နှိပ်ပြီး source point ရွေးပါ"
+                                            else -> null
+                                        }
+                                        Tool.BGREMOVE -> when {
+                                            rasterTargetProblem() != null ->
+                                                rasterTargetProblem()
+                                            bgMode == BgMode.REMOVE ->
+                                                "နောက်ခံကို တစ်ချက်နှိပ်ပါ (ဆွဲရမှာ မဟုတ်ပါ)"
+                                            else -> null
+                                        }
+                                        Tool.WARP -> rasterTargetProblem()
+                                        Tool.EYEDROPPER -> {
+                                            brushCursor = pos
+                                            val nowMs = System.currentTimeMillis()
+                                            if (nowMs - lastSnapshotRefresh > 80L &&
+                                                docPos.x >= 0f && docPos.y >= 0f &&
+                                                docPos.x < doc.width && docPos.y < doc.height
+                                            ) {
+                                                lastSnapshotRefresh = nowMs
+                                                val fresh = doc.compositePreview(512)
+                                                val fx = (docPos.x / doc.width * fresh.width)
+                                                    .roundToInt().coerceIn(0, fresh.width - 1)
+                                                val fy = (docPos.y / doc.height * fresh.height)
+                                                    .roundToInt().coerceIn(0, fresh.height - 1)
+                                                setFg(Color(fresh.getPixel(fx, fy)))
                                             }
                                         }
-                                    }
-                                }
-
-                                var up = false
-                                while (!up) {
-                                    val event = awaitPointerEvent()
-                                    val pressed = event.changes.filter { it.pressed }
-                                    if (pressed.isEmpty()) { up = true; break }
-                                    if (pressed.size >= 2) {
-                                        // Two fingers: pinch zoom/pan ONLY. The tool
-                                        // never receives these moves.
-                                        val a = pressed[0].position
-                                        val b = pressed[1].position
-                                        val dist = hypot(a.x - b.x, a.y - b.y)
-                                        val centroid = Offset(
-                                            (a.x + b.x) / 2f, (a.y + b.y) / 2f
-                                        )
-                                        if (!pinching || pinchInitDist == 0f) {
-                                            pinching = true
-                                            pinchInitDist = dist
-                                            pinchInitZoom = zoom
-                                            pinchInitPan = pan
-                                            pinchInitCentroid = centroid
-                                        } else if (pinchInitDist > 0f) {
-                                            zoom = (pinchInitZoom * dist / pinchInitDist)
-                                                .coerceIn(0.1f, 8f)
-                                            pan = pinchInitPan + (centroid - pinchInitCentroid)
-                                        }
-                                        pressed.forEach { it.consume() }
-                                        continue
-                                    }
-                                    // After a pinch, ignore the remaining finger
-                                    // until everything lifts (no zoom/move drift).
-                                    if (pinching) {
-                                        pressed.forEach { it.consume() }
-                                        continue
-                                    }
-                                    val change = pressed[0]
-                                    val pos = change.position
-                                    val docPos = toDoc(pos)
-                                    moved += hypot(pos.x - lastPos.x, pos.y - lastPos.y)
-                                    if (brushCursor != null) brushCursor = pos
-                                    when (tool) {
-                                        Tool.HAND -> pan += pos - lastPos
                                         Tool.MOVE -> {
-                                            val sel = doc.selected()
-                                            if (sel != null && !sel.locked && moved > 2f) {
-                                                beginStrokeIfNeeded()
-                                                val dx = docPos.x - lastDoc.x
-                                                val dy = docPos.y - lastDoc.y
-                                                sel.offsetX += dx
-                                                sel.offsetY += dy
-                                                doc.layers.forEach { other ->
-                                                    if (other.id != sel.id && !other.locked &&
-                                                        ((sel.linked && other.linked) ||
-                                                            (sel.type == LayerType.GROUP && other.groupId == sel.id))
+                                            if (moved > 2f) {
+                                                if (autoSelect && !autoSelectDone) {
+                                                    autoSelectDone = true
+                                                    val hit = topLayerAt(startDoc)
+                                                    if (hit != null &&
+                                                        hit.id != doc.selectedId
                                                     ) {
-                                                        other.offsetX += dx
-                                                        other.offsetY += dy
+                                                        selectLayer(hit.id, announce = true)
                                                     }
                                                 }
-                                                // Snap layer centre to canvas centre.
-                                                val b = sel.bounds(doc.width, doc.height)
-                                                val snap = 14f / scale().coerceAtLeast(0.05f)
-                                                snapGuideX = abs(b.centerX() - doc.width / 2f) < snap
-                                                snapGuideY = abs(b.centerY() - doc.height / 2f) < snap
-                                                if (snapGuideX) {
-                                                    val adj = doc.width / 2f - b.centerX()
-                                                    sel.offsetX += adj
+                                                val sel = doc.selected()
+                                                if (sel != null && !sel.locked) {
+                                                    beginStrokeIfNeeded()
+                                                    val dx = docPos.x - lastDoc.x
+                                                    val dy = docPos.y - lastDoc.y
+                                                    sel.offsetX += dx
+                                                    sel.offsetY += dy
+                                                    moveLinkedOthers(sel, dx, dy)
+                                                    val b = sel.bounds(doc.width, doc.height)
+                                                    val snap = 14f / scale().coerceAtLeast(0.05f)
+                                                    snapGuideX = abs(b.centerX() - doc.width / 2f) < snap
+                                                    snapGuideY = abs(b.centerY() - doc.height / 2f) < snap
+                                                    if (snapGuideX) {
+                                                        val adj = doc.width / 2f - b.centerX()
+                                                        sel.offsetX += adj
+                                                        moveLinkedOthers(sel, adj, 0f)
+                                                    }
+                                                    if (snapGuideY) {
+                                                        val adj = doc.height / 2f - b.centerY()
+                                                        sel.offsetY += adj
+                                                        moveLinkedOthers(sel, 0f, adj)
+                                                    }
+                                                    bumpThrottled(16)
+                                                } else if (!hintShown) {
+                                                    beginStrokeIfNeeded()
                                                 }
-                                                if (snapGuideY) {
-                                                    val adj = doc.height / 2f - b.centerY()
-                                                    sel.offsetY += adj
-                                                }
-                                                bumpThrottled(16)
                                             }
                                         }
                                         Tool.BRUSH, Tool.ERASER -> {
@@ -908,9 +1150,19 @@ fun EditorScreen(
                                                 val sel = doc.selected()
                                                 // Interpolated points (incl. historical
                                                 // samples) for a smooth, gap-free stroke.
-                                                val points = change.historical
+                                                val rawPoints = change.historical
                                                     .map { toDoc(it.position) } + docPos
-                                                var prev = lastDoc
+                                                var smoothPrev = smoothDoc ?: lastDoc
+                                                val follow = 1f - brushSmoothing / 100f * 0.8f
+                                                val points = rawPoints.map { pt ->
+                                                    smoothPrev = Offset(
+                                                        smoothPrev.x + (pt.x - smoothPrev.x) * follow,
+                                                        smoothPrev.y + (pt.y - smoothPrev.y) * follow
+                                                    )
+                                                    smoothPrev
+                                                }
+                                                var prev = smoothDoc ?: lastDoc
+                                                smoothDoc = smoothPrev
                                                 if (overlayTarget != null && overlayBitmap != null) {
                                                     val overlayLayer = Layer(
                                                         name = "overlay", type = LayerType.PAINT,
@@ -1109,7 +1361,15 @@ fun EditorScreen(
                                             lassoPoints = emptyList()
                                         }
                                         Tool.SHAPE -> {
-                                            val r = shapeRect
+                                            val raw = shapeRect
+                                            val r = raw?.let {
+                                                RectF(
+                                                    it.left.coerceIn(0f, doc.width.toFloat()),
+                                                    it.top.coerceIn(0f, doc.height.toFloat()),
+                                                    it.right.coerceIn(0f, doc.width.toFloat()),
+                                                    it.bottom.coerceIn(0f, doc.height.toFloat())
+                                                )
+                                            }
                                             if (r != null && r.width() > 8 && r.height() > 8) {
                                                 history.push(doc, "Add shape layer")
                                                 val layer = Layer(
@@ -1121,8 +1381,7 @@ fun EditorScreen(
                                                     shapeW = r.width(), shapeH = r.height()
                                                 )
                                                 doc.layers.add(layer)
-                                                doc.selectedId = layer.id
-                                                bump()
+                                                selectLayer(layer.id, announce = true)
                                             }
                                             shapeRect = null
                                         }
@@ -1133,19 +1392,51 @@ fun EditorScreen(
                                 // Tap handling (only when no stroke happened)
                                 if (!pinching && !strokeStarted && moved < 12f) {
                                     val docPos = toDoc(startPos)
-                                    when (tool) {
-                                        Tool.EYEDROPPER -> {
-                                            val x = docPos.x.roundToInt()
-                                            val y = docPos.y.roundToInt()
-                                            val fresh = doc.compositePreview(1024)
-                                            val fx = (x.toFloat() / doc.width * fresh.width).roundToInt()
-                                            val fy = (y.toFloat() / doc.height * fresh.height).roundToInt()
-                                            if (fx in 0 until fresh.width && fy in 0 until fresh.height) {
-                                                setFg(Color(fresh.getPixel(fx, fy)))
-                                                toast("အရောင် ယူပြီးပါပြီ")
+                                    val outsideDoc = docPos.x < 0f || docPos.y < 0f ||
+                                        docPos.x >= doc.width || docPos.y >= doc.height
+                                    if (outsideDoc && tool != Tool.HAND && tool != Tool.ZOOM) {
+                                        // Tap empty stage outside the document = unselect.
+                                        if (doc.selected() != null) deselectLayer()
+                                        else toast("Layer ရွေးမထားပါ — Layers မှာ နှိပ်ပြီး ရွေးပါ")
+                                    } else when (tool) {
+                                        Tool.MOVE -> {
+                                            if (autoSelect) {
+                                                val hit = topLayerAt(docPos)
+                                                if (hit != null) {
+                                                    selectLayer(hit.id, announce = true)
+                                                } else if (doc.selected() != null) {
+                                                    deselectLayer()
+                                                } else {
+                                                    toast("ဒီနေရာမှာ layer မရှိပါ")
+                                                }
+                                            } else if (doc.selected() == null) {
+                                                toast("Layer ရွေးမထားပါ — Layers မှာ ရွေးပါ")
                                             }
                                         }
-                                        Tool.ZOOM -> zoom = (zoom * 1.3f).coerceAtMost(8f)
+                                        Tool.EYEDROPPER -> {
+                                            val fresh = doc.compositePreview(1024)
+                                            val fx = (docPos.x / doc.width * fresh.width)
+                                                .roundToInt().coerceIn(0, fresh.width - 1)
+                                            val fy = (docPos.y / doc.height * fresh.height)
+                                                .roundToInt().coerceIn(0, fresh.height - 1)
+                                            val picked = Color(fresh.getPixel(fx, fy))
+                                            setFg(picked)
+                                            toast("အရောင် ယူပြီးပါပြီ: #%06X"
+                                                .format(picked.toArgb() and 0xFFFFFF))
+                                        }
+                                        Tool.ZOOM -> {
+                                            // Tap = zoom in centred on the tap;
+                                            // long-press = zoom out.
+                                            val longPress =
+                                                System.currentTimeMillis() - downTime > 450L
+                                            val factor = if (longPress) 1f / 1.3f else 1.3f
+                                            zoom = (zoom * factor).coerceIn(0.1f, 8f)
+                                            val newOrigin = origin()
+                                            pan += startPos - Offset(
+                                                newOrigin.x + docPos.x * scale(),
+                                                newOrigin.y + docPos.y * scale()
+                                            )
+                                        }
                                         Tool.TYPE -> {
                                             // Tap an existing text layer to edit it;
                                             // tap elsewhere to create a new one.
@@ -1155,9 +1446,8 @@ fun EditorScreen(
                                                         .contains(docPos.x, docPos.y)
                                             }
                                             if (hit != null) {
-                                                doc.selectedId = hit.id
-                                                bump()
-                                            } else if (doc.selected()?.type != LayerType.TEXT) {
+                                                selectLayer(hit.id)
+                                            } else {
                                                 history.push(doc, "Add text layer")
                                                 val layer = Layer(
                                                     name = "Text ${doc.layers.size + 1}",
@@ -1169,8 +1459,7 @@ fun EditorScreen(
                                                     textColor = fgColor.toArgb()
                                                 )
                                                 doc.layers.add(layer)
-                                                doc.selectedId = layer.id
-                                                bump()
+                                                selectLayer(layer.id)
                                             }
                                             showTextDialog = true
                                         }
@@ -1192,23 +1481,25 @@ fun EditorScreen(
                                                 )
                                                 bump()
                                             } else {
-                                                history.push(doc, "Brush")
                                                 val layer = ensurePaintLayer()
                                                 if (layer?.bitmap != null) {
+                                                    history.push(doc, "Brush")
                                                     drawStrokeSegment(
                                                         layer, docPos, docPos, brushSize,
                                                         brushHardness, brushOpacity * brushFlow / 100f,
                                                         fgColor.toArgb(), tool == Tool.ERASER
                                                     )
                                                     bump()
-                                                }
+                                                } else toast(
+                                                    rasterTargetProblem()
+                                                        ?: "Raster layer ရွေးထားဖို့ လိုပါတယ်"
+                                                )
                                             }
                                         }
                                         Tool.LASSO -> {
-                                            if (selectMode == SelectMode.WAND && busy == null) {
-                                                busy = "Magic Wand…"
+                                            if (selectMode == SelectMode.WAND) {
                                                 val tol = tolerance.roundToInt()
-                                                scope.launch {
+                                                runBusy("Magic Wand…") {
                                                     val m = withContext(Dispatchers.Default) {
                                                         val snap = doc.composite()
                                                         magicWand(
@@ -1217,7 +1508,6 @@ fun EditorScreen(
                                                             docPos.y.roundToInt(), tol
                                                         )
                                                     }
-                                                    busy = null
                                                     if (m != null && !m.isEmpty()) {
                                                         selMask = m; selVersion++
                                                         toast("Magic Wand selection ရပြီးပါပြီ")
@@ -1226,16 +1516,24 @@ fun EditorScreen(
                                             }
                                         }
                                         Tool.CLONE -> {
-                                            if (cloneSetSource) {
-                                                cloneSource = docPos
-                                                cloneSetSource = false
-                                                toast("Clone source ရွေးပြီးပါပြီ — အခု ဆွဲပါ")
+                                            val problem = rasterTargetProblem()
+                                            when {
+                                                problem != null -> toast(problem)
+                                                cloneSetSource -> {
+                                                    cloneSource = docPos
+                                                    cloneSetSource = false
+                                                    toast("Clone source ရွေးပြီးပါပြီ — အခု ဆွဲပါ")
+                                                }
+                                                cloneSource == null ->
+                                                    toast("အရင် Set Source နှိပ်ပြီး source point ရွေးပါ")
+                                                else -> toast("ဆွဲပြီး clone/heal လုပ်ပါ")
                                             }
                                         }
                                         Tool.BGREMOVE -> {
                                             val sel = doc.selected()
-                                            if (bgMode == BgMode.REMOVE && sel?.bitmap != null &&
-                                                !sel.locked && busy == null
+                                            val problem = rasterTargetProblem()
+                                            if (bgMode == BgMode.REMOVE && problem == null &&
+                                                sel?.bitmap != null
                                             ) {
                                                 if (bgOriginal == null) {
                                                     bgOriginal = sel.bitmap!!
@@ -1244,19 +1542,19 @@ fun EditorScreen(
                                                 history.push(doc, "Remove background")
                                                 val tol = bgTolerance.roundToInt()
                                                 val fea = bgFeather.roundToInt()
-                                                busy = "Background remover…"
-                                                scope.launch {
+                                                runBusy("Background remover…") {
                                                     val ok = withContext(Dispatchers.Default) {
                                                         removeBackgroundAt(
                                                             sel, docPos.x, docPos.y, tol, fea
                                                         )
                                                     }
-                                                    busy = null
                                                     if (ok) {
                                                         bump()
                                                         toast("နောက်ခံ ဖြတ်ပြီးပါပြီ — Erase/Restore နဲ့ အစွန်းပြင်နိုင်ပါတယ်")
                                                     } else toast("နောက်ခံ ဖြတ်မရပါ — layer/tolerance စစ်ပါ")
                                                 }
+                                            } else if (bgMode == BgMode.REMOVE) {
+                                                toast(problem ?: "Raster layer ရွေးထားဖို့ လိုပါတယ်")
                                             }
                                         }
                                         else -> {}
@@ -1445,7 +1743,11 @@ fun EditorScreen(
                 }
             }
 
-            // Right panel dock (opaque, 40dp touch targets)
+            // Right panel dock (opaque, 40dp touch targets), collapsible too.
+            Box(
+                Modifier.width(dockWidth).fillMaxHeight()
+                    .background(Color(0xFF2E2E2E)).clipToBounds()
+            ) {
             Column(
                 Modifier.width(44.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
                     .padding(vertical = 6.dp),
@@ -1463,7 +1765,22 @@ fun EditorScreen(
                                 if (panel == p) Color(0xFF454545) else Color.Transparent,
                                 RoundedCornerShape(6.dp)
                             )
-                            .clickable { panel = p; if (panelHeightDp < 100f) panelHeightDp = 292f },
+                            .combinedClickable(
+                                onClick = {
+                                    panel = p
+                                    if (panelHeightDp < 100f) panelHeightDp = 292f
+                                },
+                                onLongClick = {
+                                    toast(
+                                        when (p) {
+                                            Panel.LAYERS -> "Layers panel"
+                                            Panel.ADJUST -> "Adjustments panel"
+                                            Panel.PROPERTIES -> "Properties panel"
+                                            Panel.HISTORY -> "History panel"
+                                        }
+                                    )
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(icon, p.name,
@@ -1473,11 +1790,68 @@ fun EditorScreen(
                     Spacer(Modifier.height(6.dp))
                 }
             }
+            }
+        }
+        // Collapse/expand handles on the canvas edges (tap or swipe).
+        Box(
+            Modifier.align(Alignment.CenterStart).width(22.dp).height(76.dp)
+                .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                .background(Color(0xE6333333))
+                .border(1.dp, PsLine, RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                .pointerInput(toolBarVisible) {
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onDragEnd = {
+                            if (total < -24f) toolBarVisible = false
+                            else if (total > 24f) toolBarVisible = true
+                        }
+                    ) { change, dragAmount ->
+                        total += dragAmount
+                        change.consume()
+                    }
+                }
+                .clickable { toolBarVisible = !toolBarVisible },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (toolBarVisible) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight,
+                if (toolBarVisible) "Hide tool bar" else "Show tool bar",
+                tint = PsBlue, modifier = Modifier.size(18.dp)
+            )
+        }
+        Box(
+            Modifier.align(Alignment.CenterEnd).width(22.dp).height(76.dp)
+                .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                .background(Color(0xE6333333))
+                .border(1.dp, PsLine, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                .pointerInput(dockVisible) {
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onDragEnd = {
+                            if (total > 24f) dockVisible = false
+                            else if (total < -24f) dockVisible = true
+                        }
+                    ) { change, dragAmount ->
+                        total += dragAmount
+                        change.consume()
+                    }
+                }
+                .clickable { dockVisible = !dockVisible },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (dockVisible) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft,
+                if (dockVisible) "Hide panel dock" else "Show panel dock",
+                tint = PsBlue, modifier = Modifier.size(18.dp)
+            )
         }
         // Selection status chip
         if (selMask?.isEmpty() == false) {
             Row(
-                Modifier.align(Alignment.TopStart).padding(start = 54.dp, top = 8.dp)
+                Modifier.align(Alignment.TopStart)
+                    .padding(start = if (toolBarVisible) 54.dp else 30.dp, top = 8.dp)
                     .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
                     .border(1.dp, PsLine, RoundedCornerShape(14.dp))
                     .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
@@ -1494,7 +1868,8 @@ fun EditorScreen(
         }
         if (maskEdit) {
             Row(
-                Modifier.align(Alignment.TopEnd).padding(end = 52.dp, top = 8.dp)
+                Modifier.align(Alignment.TopEnd)
+                    .padding(end = if (dockVisible) 52.dp else 30.dp, top = 8.dp)
                     .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
                     .border(1.dp, PsBlue, RoundedCornerShape(14.dp))
                     .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
@@ -1507,6 +1882,107 @@ fun EditorScreen(
                         .clickable { maskEdit = false }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) { Text("Done", color = PsText, fontSize = 10.sp) }
+            }
+        }
+
+        // Selected-layer chip: always shows what is selected + how to unselect.
+        Row(
+            Modifier.align(Alignment.BottomStart)
+                .padding(start = if (toolBarVisible) 54.dp else 30.dp, bottom = 8.dp)
+                .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
+                .border(1.dp, if (doc.selected() != null) PsBlue else PsLine,
+                    RoundedCornerShape(14.dp))
+                .clickable {
+                    panel = Panel.LAYERS
+                    if (panelHeightDp < 100f) panelHeightDp = 292f
+                }
+                .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                doc.selected()?.let { "✓ ${it.name}" }
+                    ?: "Layer ရွေးမထားပါ — နှိပ်ပြီး ရွေးပါ",
+                color = if (doc.selected() != null) Color.White else PsMuted,
+                fontSize = 10.sp, maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp)
+            )
+            if (doc.selected() != null) {
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).background(PsSelected)
+                        .clickable { deselectLayer() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Close, "Deselect layer", tint = Color.White,
+                        modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+        // Floating selection action bar
+        if (selMask?.isEmpty() == false) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(start = 30.dp, end = 30.dp, bottom = 52.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
+                    .border(1.dp, PsLine, RoundedCornerShape(18.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PsChip("Fill") { fillSelection() }
+                PsChip("Delete") { deleteSelectionPixels() }
+                PsChip("Copy to Layer") { copySelectionToLayer() }
+                PsChip("Invert") { invertSelection() }
+                PsChip("Deselect", active = true) { clearSelectionMask() }
+            }
+        }
+        // Floating Crop Apply/Cancel bar
+        if (tool == Tool.CROP && cropRect != null) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 52.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
+                    .border(1.dp, PsBlue, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PsChip("✓ Apply Crop", active = true) { applyCropNow() }
+                PsChip("✕ Cancel") { cropRect = null }
+            }
+        }
+        // Floating Transform Apply/Cancel bar
+        if (tool == Tool.TRANSFORM && transformOrig != null) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 52.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
+                    .border(1.dp, PsBlue, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PsChip("✓ Apply", active = true) { applyTransformSession() }
+                PsChip("✕ Cancel") { cancelTransformSession() }
+                PsChip("Reset") { resetTransformSession() }
+            }
+        }
+        // Floating Warp Apply/Cancel bar
+        if (tool == Tool.WARP && (warpBulge != 0f || warpTwist != 0f)) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 52.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
+                    .border(1.dp, PsBlue, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Warp preview slider", color = PsMuted, fontSize = 10.sp,
+                    maxLines = 1, softWrap = false)
+                PsChip("Reset") { warpBulge = 0f; warpTwist = 0f }
             }
         }
         // Busy indicator for heavy background operations
@@ -1533,7 +2009,7 @@ fun EditorScreen(
         message?.let { msg ->
             Box(
                 Modifier.align(Alignment.BottomCenter)
-                    .padding(horizontal = 54.dp, vertical = 10.dp)
+                    .padding(start = 30.dp, end = 30.dp, bottom = 104.dp)
                     .clip(RoundedCornerShape(8.dp)).background(Color(0xF2383838))
                     .border(1.dp, PsLine, RoundedCornerShape(8.dp))
                     .padding(horizontal = 14.dp, vertical = 9.dp)
@@ -1596,7 +2072,9 @@ fun EditorScreen(
             when (panel) {
                 Panel.LAYERS -> LayersPanel(
                     doc = doc, version = version,
-                    onSelect = { doc.selectedId = it; bgOriginal = null; bump() },
+                    onSelect = { selectLayer(it) },
+                    onDeselect = { deselectLayer() },
+                    onHint = { toast(it) },
                     onToggleEye = { layer -> layer.visible = !layer.visible; bump() },
                     onToggleLock = { layer -> layer.locked = !layer.locked; bump() },
                     onOpacity = { layer, v -> layer.opacity = v; bumpThrottled(16) },
@@ -1606,7 +2084,7 @@ fun EditorScreen(
                     onAddPaint = {
                         history.push(doc)
                         val layer = blankPaintLayer("Paint ${doc.layers.size + 1}", doc.width, doc.height)
-                        doc.layers.add(layer); doc.selectedId = layer.id; bump()
+                        doc.layers.add(layer); selectLayer(layer.id)
                     },
                     onAddImage = { addImageLauncher.launch("image/*") },
                     onAddText = {
@@ -1617,60 +2095,99 @@ fun EditorScreen(
                             text = "စာသား", textSize = max(24f, doc.width / 14f),
                             textColor = fgColor.toArgb()
                         )
-                        doc.layers.add(layer); doc.selectedId = layer.id; bump()
+                        doc.layers.add(layer); selectLayer(layer.id)
                         showTextDialog = true
                     },
                     onDuplicate = {
-                        doc.selected()?.let { sel ->
-                            history.push(doc)
+                        val sel = doc.selected()
+                        if (sel == null) toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ")
+                        else if (sel.type == LayerType.GROUP) {
+                            toast("Group ကို duplicate လုပ်လို့ မရပါ — layer တစ်ခုချင်း ရွေးပါ")
+                        } else {
+                            history.push(doc, "Duplicate layer")
                             val copy = sel.deepCopy().apply {
                                 id = java.util.UUID.randomUUID().toString()
                                 name = sel.name + " copy"
                                 offsetX += 24f; offsetY += 24f; locked = false
                             }
-                            doc.layers.add(copy); doc.selectedId = copy.id; bump()
+                            val idx = doc.layers.indexOf(sel)
+                            doc.layers.add((idx + 1).coerceIn(0, doc.layers.size), copy)
+                            selectLayer(copy.id, announce = true)
                         }
                     },
                     onDelete = {
                         val sel = doc.selected()
-                        if (sel != null && doc.layers.size > 1) {
-                            history.push(doc)
-                            doc.layers.remove(sel)
-                            doc.selectedId = doc.layers.lastOrNull()?.id
-                            bump()
-                        } else toast("နောက်ဆုံး layer ကို ဖျက်လို့ မရပါ")
+                        when {
+                            sel == null ->
+                                toast("Layer ရွေးမထားပါ — ဖျက်မယ့် layer ကို အရင်ရွေးပါ")
+                            doc.layers.size <= 1 ->
+                                toast("နောက်ဆုံး layer ကို ဖျက်လို့ မရပါ")
+                            else -> {
+                                history.push(doc, "Delete layer")
+                                val idx = doc.layers.indexOf(sel)
+                                if (sel.type == LayerType.GROUP) {
+                                    // Deleting a group ungroups its children.
+                                    doc.layers.forEach {
+                                        if (it.groupId == sel.id) it.groupId = null
+                                    }
+                                }
+                                doc.layers.remove(sel)
+                                if (maskEdit) maskEdit = false
+                                val neighbour = doc.layers.getOrNull(
+                                    idx.coerceAtMost(doc.layers.size - 1)
+                                ) ?: doc.layers.lastOrNull()
+                                selectLayer(neighbour?.id)
+                                toast("\"${sel.name}\" ဖျက်ပြီးပါပြီ")
+                            }
+                        }
                     },
                     onMove = { layer, dir ->
                         val idx = doc.layers.indexOf(layer)
                         val target = idx + dir
                         if (idx >= 0 && target in doc.layers.indices) {
-                            history.push(doc)
+                            history.push(doc, "Reorder layer")
                             doc.layers.removeAt(idx)
                             doc.layers.add(target, layer)
                             bump()
-                        }
+                        } else toast(
+                            if (dir > 0) "အပေါ်ဆုံး layer ဖြစ်နေပါပြီ"
+                            else "အောက်ဆုံး layer ဖြစ်နေပါပြီ"
+                        )
                     },
                     onRename = { renameTarget = it },
                     maskEdit = maskEdit,
                     onMaskTap = { layer ->
-                        doc.selectedId = layer.id
-                        maskEdit = !maskEdit
+                        val wasSelected = doc.selectedId == layer.id
+                        selectLayer(layer.id)
+                        // Tapping another layer's mask selects it AND enters
+                        // mask edit; tapping the same one toggles edit off.
+                        maskEdit = if (wasSelected) !maskEdit else true
                         if (maskEdit) {
                             tool = Tool.BRUSH
                             toast("Mask Edit — အမည်း ဆေးရင် ဖျောက်၊ အဖြူ ဆေးရင် ပြန်ပြ")
-                        }
+                        } else toast("Mask Edit ပိတ်ပြီးပါပြီ")
                         bump()
                     },
                     onMaskButton = {
-                        if (doc.selected() != null) showMaskDialog = true
-                        else toast("Layer ရွေးထားဖို့ လိုပါတယ်")
+                        val sel = doc.selected()
+                        when {
+                            sel == null ->
+                                toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ")
+                            sel.type == LayerType.GROUP ||
+                                sel.type == LayerType.ADJUSTMENT ->
+                                toast("Group/Adjustment layer မှာ mask ထည့်လို့ မရပါ")
+                            else -> showMaskDialog = true
+                        }
                     },
                     onFxButton = {
                         val sel = doc.selected()
                         if (sel != null && sel.type != LayerType.GROUP &&
                             sel.type != LayerType.ADJUSTMENT
                         ) showFxDialog = true
-                        else toast("fx အတွက် သာမန် layer ရွေးပါ")
+                        else toast(
+                            if (sel == null) "Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"
+                            else "fx အတွက် သာမန် layer ရွေးပါ"
+                        )
                     },
                     onAddAdjustment = {
                         history.push(doc, "Add adjustment layer")
@@ -1678,31 +2195,46 @@ fun EditorScreen(
                             name = "Adjustment ${doc.layers.size + 1}",
                             type = LayerType.ADJUSTMENT
                         )
-                        doc.layers.add(layer); doc.selectedId = layer.id
+                        doc.layers.add(layer); selectLayer(layer.id)
                         panel = Panel.ADJUST
                         bump()
                         toast("Adjustment layer — အောက်က layer အားလုံးကို သက်ရောက်ပါတယ်")
                     },
                     onGroupButton = {
                         val sel = doc.selected()
-                        if (sel != null && sel.type != LayerType.GROUP) {
-                            history.push(doc, "Group layers")
-                            val group = Layer(
-                                name = "Group ${doc.layers.count { it.type == LayerType.GROUP } + 1}",
-                                type = LayerType.GROUP
-                            )
-                            val idx = doc.layers.indexOf(sel)
-                            doc.layers.add(idx + 1, group)
-                            sel.groupId = group.id
-                            doc.layers.forEach { other ->
-                                if (other.id != sel.id && other.linked && sel.linked &&
-                                    other.type != LayerType.GROUP
-                                ) other.groupId = group.id
+                        when {
+                            sel == null ->
+                                toast("Layer ရွေးမထားပါ — group လုပ်မယ့် layer ရွေးပါ")
+                            sel.type == LayerType.GROUP -> {
+                                history.push(doc, "Ungroup layers")
+                                doc.layers.forEach {
+                                    if (it.groupId == sel.id) it.groupId = null
+                                }
+                                doc.layers.remove(sel)
+                                selectLayer(doc.layers.lastOrNull()?.id)
+                                toast("Group ဖြုတ်ပြီးပါပြီ")
                             }
-                            doc.selectedId = group.id
-                            bump()
-                            toast("Group လုပ်ပြီးပါပြီ (linked layer တွေပါ ပါပါတယ်)")
-                        } else toast("Group လုပ်မယ့် layer ရွေးပါ")
+                            sel.groupId != null ->
+                                toast("ဒီ layer က group ထဲမှာ ရှိနေပါပြီ — " +
+                                    "Group ကို ရွေးပြီး folder ခလုတ် နှိပ်ရင် ဖြုတ်နိုင်ပါတယ်")
+                            else -> {
+                                history.push(doc, "Group layers")
+                                val group = Layer(
+                                    name = "Group ${doc.layers.count { it.type == LayerType.GROUP } + 1}",
+                                    type = LayerType.GROUP
+                                )
+                                val idx = doc.layers.indexOf(sel)
+                                doc.layers.add(idx + 1, group)
+                                sel.groupId = group.id
+                                doc.layers.forEach { other ->
+                                    if (other.id != sel.id && other.linked && sel.linked &&
+                                        other.type != LayerType.GROUP && other.groupId == null
+                                    ) other.groupId = group.id
+                                }
+                                selectLayer(group.id)
+                                toast("Group လုပ်ပြီးပါပြီ (linked layer တွေပါ ပါပါတယ်)")
+                            }
+                        }
                     },
                     onLinkToggle = { layer ->
                         layer.linked = !layer.linked
@@ -1747,23 +2279,28 @@ fun EditorScreen(
                     onBeforeChange = { history.push(doc) },
                     onApplyCurves = { lut ->
                         val sel = doc.selected()
-                        if (sel?.bitmap != null && !sel.locked && busy == null) {
+                        val problem = rasterTargetProblem()
+                        if (problem == null && sel?.bitmap != null) {
                             history.push(doc, "Curves")
                             val bmp = sel.bitmap!!
-                            busy = "Curves…"
-                            scope.launch {
+                            runBusy("Curves…") {
                                 withContext(Dispatchers.Default) { applyLut(bmp, lut) }
-                                busy = null; bump()
+                                bump()
                                 toast("Curves အသုံးချပြီးပါပြီ")
                             }
-                        } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
+                        } else toast(problem ?: "Raster layer ရွေးထားဖို့ လိုပါတယ်")
                     }
                 )
                 Panel.PROPERTIES -> PropertiesPanel(
                     doc = doc, settings = settings, onSettingsChange = onSettingsChange,
                     onChanged = { clearStaleSelection(); bump() },
                     onBeforeChange = { history.push(doc) },
-                    onRename = { renameTarget = it }
+                    onRename = { renameTarget = it },
+                    onCanvasTransformed = {
+                        clearSelectionMask(); cropRect = null
+                        zoom = 1f; pan = Offset.Zero
+                        doc.validateSelection(); bump()
+                    }
                 )
                 Panel.HISTORY -> Column(
                     Modifier.fillMaxSize().background(PsPanel).clipToBounds()
@@ -1786,9 +2323,13 @@ fun EditorScreen(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
-                                    val target = history.jumpForward(doc, i + 1)
-                                    if (target != null) {
-                                        doc = target; clearStaleSelection(); bump()
+                                    if (busy != null) {
+                                        toast("လုပ်ဆောင်နေဆဲပါ — ပြီးမှ History ပြောင်းပါ")
+                                    } else {
+                                        val target = history.jumpForward(doc, i + 1)
+                                        if (target != null) {
+                                            doc = target; afterDocReplaced()
+                                        }
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -1811,9 +2352,13 @@ fun EditorScreen(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
-                                    val target = history.jumpBack(doc, i + 1)
-                                    if (target != null) {
-                                        doc = target; clearStaleSelection(); bump()
+                                    if (busy != null) {
+                                        toast("လုပ်ဆောင်နေဆဲပါ — ပြီးမှ History ပြောင်းပါ")
+                                    } else {
+                                        val target = history.jumpBack(doc, i + 1)
+                                        if (target != null) {
+                                            doc = target; afterDocReplaced()
+                                        }
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -1868,6 +2413,25 @@ fun EditorScreen(
     }
 
     // ---- Dialogs ------------------------------------------------------------
+    // Close dialogs whose target layer disappeared (delete/undo) — via
+    // effects, never by writing state during composition.
+    LaunchedEffect(showTextDialog, doc.selectedId, version) {
+        if (showTextDialog && doc.selected()?.type != LayerType.TEXT) {
+            showTextDialog = false
+        }
+    }
+    LaunchedEffect(showFxDialog, doc.selectedId, version) {
+        if (showFxDialog && doc.selected() == null) showFxDialog = false
+    }
+    LaunchedEffect(showMaskDialog, doc.selectedId, version) {
+        if (showMaskDialog && doc.selected() == null) showMaskDialog = false
+    }
+    LaunchedEffect(renameTarget, version) {
+        val target = renameTarget
+        if (target != null && doc.layers.none { it.id == target.id }) {
+            renameTarget = null
+        }
+    }
     if (showTextDialog) {
         val sel = doc.selected()
         if (sel != null && sel.type == LayerType.TEXT) {
@@ -1877,7 +2441,7 @@ fun EditorScreen(
                 onBeforeApply = { history.push(doc) },
                 onApply = { bump(); showTextDialog = false }
             )
-        } else showTextDialog = false
+        }
     }
 
     renameTarget?.let { layer ->
@@ -1932,7 +2496,7 @@ fun EditorScreen(
                 onBeforeApply = { history.push(doc, "Layer effects") },
                 onApply = { bump(); showFxDialog = false }
             )
-        } else showFxDialog = false
+        }
     }
 
     if (showMaskDialog) {
@@ -1990,7 +2554,7 @@ fun EditorScreen(
                     showMaskDialog = false
                 }
             )
-        } else showMaskDialog = false
+        }
     }
 }
 
@@ -2001,10 +2565,11 @@ fun PsButton(label: String, primary: Boolean = false, onClick: () -> Unit) {
             .background(if (primary) PsBlue else PsPanel2)
             .border(1.dp, if (primary) PsBlue else PsLine, RoundedCornerShape(5.dp))
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp)
     ) {
         Text(label, color = if (primary) Color(0xFF06121D) else PsText,
-            fontSize = 11.sp, fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal)
+            fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false,
+            fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal)
     }
 }
 
@@ -2015,10 +2580,10 @@ fun PsChip(label: String, active: Boolean = false, onClick: () -> Unit = {}) {
             .background(if (active) PsSelected else Color(0xFF242424))
             .border(1.dp, if (active) PsBlue else Color(0xFF4A4A4A), RoundedCornerShape(4.dp))
             .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
         Text(label, color = if (active) Color.White else PsText, fontSize = 11.sp,
-            maxLines = 1, softWrap = false)
+            lineHeight = 16.sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -2187,5 +2752,203 @@ fun applyCrop(doc: Document, r: RectF) {
         layer.offsetY = if (layer.type == LayerType.TEXT || layer.type == LayerType.SHAPE)
             layer.offsetY - r.top else 0f
     }
+    // Saved paths are cropped with the document.
+    for (path in doc.paths) {
+        path.mask?.let { oldMask ->
+            val cropped = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+            AndroidCanvas(cropped).drawBitmap(oldMask, -r.left, -r.top, null)
+            path.mask = cropped
+        }
+    }
     doc.width = cw; doc.height = ch
+}
+
+/**
+ * Preview-only mode: the final composite alone, full screen, all editor
+ * chrome hidden. Pinch zoom + pan, single tap toggles the minimal floating
+ * exit/zoom chip, double-tap toggles Fit / 100%. Back exits preview only
+ * (handled by the caller's BackHandler).
+ */
+@Composable
+fun PreviewScreen(
+    doc: Document,
+    version: Int,
+    checkerTile: Bitmap,
+    onExit: () -> Unit
+) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var chrome by remember { mutableStateOf(true) }
+    var checker by remember { mutableStateOf(true) }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    // Full-resolution composite: exactly what Export produces.
+    val image = remember(doc.id, version, doc.width, doc.height) {
+        try { doc.composite() } catch (_: OutOfMemoryError) {
+            doc.compositePreview(1024)
+        }
+    }
+    fun fitScale(): Float {
+        if (viewSize.width == 0 || viewSize.height == 0) return 1f
+        return min(
+            viewSize.width.toFloat() / doc.width,
+            viewSize.height.toFloat() / doc.height
+        )
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color(0xFF111111))
+            .statusBarsPadding().navigationBarsPadding()
+            .onSizeChanged { viewSize = it }
+    ) {
+        Canvas(
+            Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
+                awaitPointerEventScope {
+                    var lastTapTime = 0L
+                    while (true) {
+                        val downEvent = awaitPointerEvent()
+                        val firstDown = downEvent.changes
+                            .firstOrNull { it.pressed } ?: continue
+                        var pinching = downEvent.changes.count { it.pressed } >= 2
+                        var lastPos = firstDown.position
+                        var moved = 0f
+                        var pinchInitDist = 0f
+                        var pinchInitZoom = zoom
+                        var pinchInitPan = pan
+                        var pinchInitCentroid = Offset.Zero
+                        var up = false
+                        while (!up) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) { up = true; break }
+                            if (pressed.size >= 2) {
+                                val a = pressed[0].position
+                                val b = pressed[1].position
+                                val dist = hypot(a.x - b.x, a.y - b.y)
+                                val centroid = Offset(
+                                    (a.x + b.x) / 2f, (a.y + b.y) / 2f
+                                )
+                                if (!pinching || pinchInitDist == 0f) {
+                                    pinching = true
+                                    pinchInitDist = dist
+                                    pinchInitZoom = zoom
+                                    pinchInitPan = pan
+                                    pinchInitCentroid = centroid
+                                } else if (pinchInitDist > 0f) {
+                                    zoom = (pinchInitZoom * dist / pinchInitDist)
+                                        .coerceIn(0.25f, 16f)
+                                    pan = pinchInitPan + (centroid - pinchInitCentroid)
+                                }
+                                pressed.forEach { it.consume() }
+                                continue
+                            }
+                            if (pinching) {
+                                pressed.forEach { it.consume() }
+                                continue
+                            }
+                            val change = pressed[0]
+                            val pos = change.position
+                            moved += hypot(pos.x - lastPos.x, pos.y - lastPos.y)
+                            if (moved > 6f) pan += pos - lastPos
+                            lastPos = pos
+                            change.consume()
+                        }
+                        if (!pinching && moved < 12f) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapTime < 350L) {
+                                // Double-tap: Fit <-> 100%
+                                val fit = fitScale()
+                                val hundred = if (fit > 0f) 1f / fit else 1f
+                                if (abs(zoom - 1f) < 0.05f) {
+                                    zoom = hundred.coerceIn(0.25f, 16f)
+                                } else {
+                                    zoom = 1f; pan = Offset.Zero
+                                }
+                                lastTapTime = 0L
+                            } else {
+                                chrome = !chrome
+                                lastTapTime = now
+                            }
+                        }
+                    }
+                }
+            }
+        ) {
+            val fit = min(size.width / doc.width, size.height / doc.height)
+            val s = fit * zoom
+            val w = doc.width * s
+            val h = doc.height * s
+            val left = (size.width - w) / 2f + pan.x
+            val top = (size.height - h) / 2f + pan.y
+            if (checker) {
+                drawContext.canvas.nativeCanvas.apply {
+                    val paint = AndroidPaint().apply {
+                        shader = android.graphics.BitmapShader(
+                            checkerTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT
+                        )
+                    }
+                    save()
+                    translate(left, top)
+                    drawRect(0f, 0f, w, h, paint)
+                    restore()
+                }
+            }
+            drawImage(
+                image.asImageBitmap(),
+                dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                dstSize = IntSize(
+                    w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)
+                )
+            )
+            drawRect(
+                Color(0xFF4A4A4A), Offset(left, top), Size(w, h),
+                style = Stroke(1f)
+            )
+        }
+        if (chrome) {
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .background(Color(0xD92B2B2B))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(PsPanel2)
+                        .clickable { onExit() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Close, "Exit preview", tint = Color.White,
+                        modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(doc.name, color = Color.White, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, softWrap = false)
+                    Text(
+                        "Preview · ${doc.width} × ${doc.height} px · " +
+                            "${(zoom * 100).roundToInt()}%",
+                        color = PsMuted, fontSize = 10.sp, maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                PsChip("Checker", active = checker) { checker = !checker }
+                PsChip("Fit") { zoom = 1f; pan = Offset.Zero }
+                PsChip("100%") {
+                    val fit = fitScale()
+                    if (fit > 0f) zoom = (1f / fit).coerceIn(0.25f, 16f)
+                    pan = Offset.Zero
+                }
+            }
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 14.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Color(0xD92B2B2B))
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    "နှိပ် = ခလုတ် ဖျောက်/ပြ · နှစ်ချက်နှိပ် = Fit/100% · pinch = zoom",
+                    color = PsText, fontSize = 10.sp, lineHeight = 15.sp
+                )
+            }
+        }
+    }
 }

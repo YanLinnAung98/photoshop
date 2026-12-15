@@ -83,6 +83,7 @@ class SelectionMask(val width: Int, val height: Int) {
                 k += 2
             }
         }
+        markDirty()
     }
 
     /** Feather = box blur of the mask, radius in px. */
@@ -522,37 +523,54 @@ fun channelPreview(bmp: Bitmap, channel: Int): Bitmap {
     return out
 }
 
-/** Rotate whole canvas 90° clockwise / flip horizontal or vertical, all layers. */
+/** Rotate whole canvas 90° clockwise / flip horizontal or vertical, all layers.
+ *  Raster content is transformed in place; text/shape layers keep their
+ *  vector form and are repositioned (rotation/scale sign adjusted). */
 fun transformCanvas(doc: Document, mode: String) {
     val oldW = doc.width; val oldH = doc.height
+    fun matrix(): Matrix = Matrix().apply {
+        when (mode) {
+            "rotate90" -> postRotate(90f)
+            "flipH" -> postScale(-1f, 1f)
+            "flipV" -> postScale(1f, -1f)
+        }
+    }
     for (layer in doc.layers) {
+        val b = layer.bounds(oldW, oldH)
+        val hasRaster = layer.bitmap != null || layer.mask != null
         layer.bitmap?.let { bmp ->
-            val matrix = Matrix()
-            when (mode) {
-                "rotate90" -> matrix.postRotate(90f)
-                "flipH" -> matrix.postScale(-1f, 1f)
-                "flipV" -> matrix.postScale(1f, -1f)
-            }
-            layer.bitmap = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            layer.bitmap = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix(), true)
         }
         layer.mask?.let { m ->
-            val matrix = Matrix()
-            when (mode) {
-                "rotate90" -> matrix.postRotate(90f)
-                "flipH" -> matrix.postScale(-1f, 1f)
-                "flipV" -> matrix.postScale(1f, -1f)
-            }
-            layer.mask = Bitmap.createBitmap(m, 0, 0, m.width, m.height, matrix, true)
+            layer.mask = Bitmap.createBitmap(m, 0, 0, m.width, m.height, matrix(), true)
         }
         when (mode) {
             "rotate90" -> {
-                val nx = oldH - layer.offsetY
-                layer.offsetY = layer.offsetX
-                layer.offsetX = nx
-                layer.rotation += 90f
+                if (hasRaster) {
+                    layer.offsetX = oldH - b.bottom
+                    layer.offsetY = b.left
+                } else {
+                    // Vector layer: rotate around its centre, move centre too.
+                    val cx = b.centerX(); val cy = b.centerY()
+                    layer.offsetX += (oldH - cy) - cx
+                    layer.offsetY += cx - cy
+                    layer.rotation += 90f
+                }
             }
-            "flipH" -> layer.offsetX = oldW - layer.offsetX - layer.bounds(oldW, oldH).width()
-            "flipV" -> layer.offsetY = oldH - layer.offsetY - layer.bounds(oldW, oldH).height()
+            "flipH" -> {
+                layer.offsetX = oldW - b.right
+                if (!hasRaster) layer.scaleX = -layer.scaleX
+            }
+            "flipV" -> {
+                layer.offsetY = oldH - b.bottom
+                if (!hasRaster) layer.scaleY = -layer.scaleY
+            }
+        }
+    }
+    // Saved paths follow the canvas too.
+    for (path in doc.paths) {
+        path.mask?.let { m ->
+            path.mask = Bitmap.createBitmap(m, 0, 0, m.width, m.height, matrix(), true)
         }
     }
     if (mode == "rotate90") {
@@ -583,6 +601,23 @@ fun resizeDocument(doc: Document, newW: Int, newH: Int, scaleContent: Boolean) {
             layer.offsetX *= sx; layer.offsetY *= sy
             layer.textSize *= sx
             layer.shapeW *= sx; layer.shapeH *= sy
+        }
+        for (path in doc.paths) {
+            path.mask?.let { m ->
+                path.mask = Bitmap.createScaledBitmap(
+                    m, max(1, (m.width * sx).roundToInt()),
+                    max(1, (m.height * sy).roundToInt()), true
+                )
+            }
+        }
+    } else {
+        // Canvas resize: re-frame saved paths to the new canvas size.
+        for (path in doc.paths) {
+            path.mask?.let { m ->
+                val framed = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                Canvas(framed).drawBitmap(m, 0f, 0f, null)
+                path.mask = framed
+            }
         }
     }
     doc.width = w; doc.height = h
