@@ -232,6 +232,9 @@ fun EditorScreen(
         fgColor = c
         recentColors = (listOf(c) + recentColors.filter { it != c }).take(8)
     }
+    fun bump() { version++ }
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
     fun applyFeatherToSelection() {
         val m = selMask
         if (m != null && featherAmt > 0f) {
@@ -240,9 +243,6 @@ fun EditorScreen(
             toast("Feather ${featherAmt.roundToInt()} px အသုံးချပြီးပါပြီ")
         }
     }
-
-    fun bump() { version++ }
-    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
     val composite = remember(version, doc.id, doc.width, doc.height) {
         try { doc.composite() } catch (_: OutOfMemoryError) {
