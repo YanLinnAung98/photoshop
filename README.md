@@ -12,7 +12,7 @@ cloud AI (by design — Yan does not use it).
 - minSdk 26 · targetSdk 35 · Kotlin + Jetpack Compose
 - AGP 8.7.3 · Kotlin 2.0.21 · Compose BOM 2024.12.01 (same pinned set as GlowMe)
 
-## Phase 1 (this build) — real working editor
+## Phase 1 — real working editor
 
 - New Document presets (Movie Poster 1920×1080, YouTube Thumbnail 1280×720,
   Facebook 1080×1080, TikTok 1080×1920, Custom) + Open Photo as background
@@ -28,8 +28,7 @@ cloud AI (by design — Yan does not use it).
 - Working tools: Move, Marquee (fill/delete), Crop (ratio presets + apply),
   Eyedropper, Brush (size/hardness/opacity/flow/colour), Eraser, Gradient,
   Type, Hand, Zoom.
-  **Lasso and Clone Stamp are in the tool bar but clearly labelled Phase 2**
-  (toast + Roadmap screen) — they are not faked.
+  (Lasso/Clone Stamp arrived in Phase 2, below.)
 - Adjustments per layer (non-destructive colour matrix): Exposure, Contrast,
   Highlights, Shadows, Saturation, Temperature; film presets; sampled RGB
   histogram; Curves graph with draggable points and Apply (LUT).
@@ -38,18 +37,48 @@ cloud AI (by design — Yan does not use it).
 - Export PNG (transparent when background hidden) / JPG to
   `Pictures/ShwePhotoPro` via MediaStore + share intent.
 - Settings: rulers/guides/grid, default export format/quality.
-- Features/Roadmap screen listing Phase 2/3.
+- Features screen listing all phases with honest limit notes.
 
-## Phase 2 (planned)
+## Phase 2 (complete)
 
-Layer masks + mask brush, lasso/magic wand/quick select, clone stamp/healing,
-warp/liquify/perspective, adjustment layers, layer effects (fx), shapes,
-batch export, layer groups/link.
+- Layer masks: add/delete/apply/disable, mask thumbnail, mask-edit brush
+  (black hides / white reveals), honoured in composite, export and
+  project save/load.
+- Selection: Lasso (freehand polygon), Magic Wand (flood by tolerance),
+  Quick Select brush, feather, invert, select all/none, fill/delete,
+  copy selection to new layer, marching-ants outline. Marquee unified
+  into the same selection mask.
+- Clone Stamp (set source point, aligned) and Healing brush
+  (sample-and-blend approximation — labelled as such).
+- Transform rotate/scale/flip (tool + numeric Properties fields),
+  Perspective corner distort, Warp bulge/twist, Liquify push brush.
+- Adjustment layers (apply to everything below), Layer Effects fx
+  (drop shadow / stroke / outer glow with size/opacity/colour),
+  Shape layers (rect / rounded / ellipse / line / star).
+- Layer groups (collapse/expand, group visibility, move together) and
+  linked layers. Channels R/G/B preview, Paths (save/load selections),
+  History panel with labelled steps and tap-to-jump, Properties numeric
+  fields, canvas/image size dialogs, rotate/flip canvas, batch export
+  (PNG+JPG, poster+thumbnail+square).
 
-## Phase 3 (planned)
+## Phase 3 (complete, honest limits)
 
-Offline background cutout, poster/thumbnail templates, PSD basic
-import/export, RAW/DNG basic, stylus pressure.
+- **Background Remover**: offline colour/flood-based removal with
+  tolerance + feather and Erase/Restore edge-refine brush, producing
+  transparent PNG. This is **not AI subject segmentation** — it works
+  best on plain, contrasting backgrounds.
+- Templates: Movie Poster, YouTube Thumbnail, Facebook Post, Shop
+  Promo, ID Photo — real editable layered documents.
+- **PSD export**: valid PSD v1 with composite + layer records (raw RGBA
+  channels, blend key, opacity, visibility, names) to
+  `Downloads/ShwePhotoPro`. Text/shape/adjustment/group layers are
+  rasterised; masks/effects baked in. Not full Photoshop compatibility.
+- **PSD import**: parses layer records (raw or RLE channels) best-effort;
+  falls back to composite image with a clear message. 8-bit RGB only.
+- RAW/DNG: opens via file picker when the phone decoder supports it
+  (embedded preview); clear message when unsupported.
+- Stylus pressure: brush size/opacity respond to S Pen pressure.
+- Brush presets, recent colours.
 
 ## Build
 

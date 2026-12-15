@@ -31,7 +31,48 @@ import kotlin.math.roundToInt
 /** Working documents are capped so a 12MP+ photo cannot OOM the editor. */
 const val MAX_DOC_DIMENSION = 2048
 
-enum class LayerType { IMAGE, PAINT, TEXT }
+enum class LayerType { IMAGE, PAINT, TEXT, SHAPE, ADJUSTMENT, GROUP }
+
+enum class ShapeKind(val label: String) {
+    RECT("Rectangle"), ROUND_RECT("Rounded Rect"), ELLIPSE("Ellipse"),
+    LINE("Line"), STAR("Star")
+}
+
+/** Layer effects (fx). Sizes in document px. */
+data class LayerEffects(
+    var shadow: Boolean = false, var shadowSize: Float = 18f,
+    var shadowOpacity: Int = 60, var shadowColor: Int = Color.BLACK,
+    var stroke: Boolean = false, var strokeSize: Float = 6f,
+    var strokeColor: Int = Color.WHITE,
+    var glow: Boolean = false, var glowSize: Float = 24f,
+    var glowOpacity: Int = 70, var glowColor: Int = Color.rgb(49, 168, 255)
+) {
+    fun anyOn() = shadow || stroke || glow
+    fun copyAll() = copy()
+    fun toJson() = JSONObject().apply {
+        put("shadow", shadow); put("shadowSize", shadowSize.toDouble())
+        put("shadowOpacity", shadowOpacity); put("shadowColor", shadowColor)
+        put("stroke", stroke); put("strokeSize", strokeSize.toDouble())
+        put("strokeColor", strokeColor)
+        put("glow", glow); put("glowSize", glowSize.toDouble())
+        put("glowOpacity", glowOpacity); put("glowColor", glowColor)
+    }
+    companion object {
+        fun fromJson(o: JSONObject?) = if (o == null) LayerEffects() else LayerEffects(
+            o.optBoolean("shadow"), o.optDouble("shadowSize", 18.0).toFloat(),
+            o.optInt("shadowOpacity", 60), o.optInt("shadowColor", Color.BLACK),
+            o.optBoolean("stroke"), o.optDouble("strokeSize", 6.0).toFloat(),
+            o.optInt("strokeColor", Color.WHITE),
+            o.optBoolean("glow"), o.optDouble("glowSize", 24.0).toFloat(),
+            o.optInt("glowOpacity", 70), o.optInt("glowColor", Color.rgb(49, 168, 255))
+        )
+    }
+}
+
+/** A named saved selection (Paths panel). Mask is a grayscale bitmap, doc-sized. */
+class SavedPath(var name: String, var mask: Bitmap?) {
+    fun deepCopy() = SavedPath(name, mask?.copy(Bitmap.Config.ARGB_8888, true))
+}
 
 enum class Blend(val label: String, val mode: PorterDuff.Mode?) {
     NORMAL("Normal", null),
@@ -109,19 +150,39 @@ class Layer(
     var textSize: Float = 96f,
     var textColor: Int = Color.WHITE,
     var bold: Boolean = false,
-    var serif: Boolean = true
+    var serif: Boolean = true,
+    // Phase 2: mask / transform / effects / shape / group / link
+    var mask: Bitmap? = null,
+    var maskEnabled: Boolean = true,
+    var rotation: Float = 0f,
+    var scaleX: Float = 1f,
+    var scaleY: Float = 1f,
+    var effects: LayerEffects = LayerEffects(),
+    var shapeKind: ShapeKind = ShapeKind.RECT,
+    var shapeColor: Int = Color.rgb(49, 168, 255),
+    var shapeW: Float = 300f,
+    var shapeH: Float = 200f,
+    var groupId: String? = null,
+    var groupExpanded: Boolean = true,
+    var linked: Boolean = false
 ) {
     fun deepCopy(): Layer = Layer(
         id, name, type,
         bitmap?.copy(Bitmap.Config.ARGB_8888, true),
         offsetX, offsetY, visible, locked, opacity, fill, blend, adj.copyAll(),
-        text, textSize, textColor, bold, serif
+        text, textSize, textColor, bold, serif,
+        mask?.copy(Bitmap.Config.ARGB_8888, true), maskEnabled,
+        rotation, scaleX, scaleY, effects.copyAll(),
+        shapeKind, shapeColor, shapeW, shapeH, groupId, groupExpanded, linked
     )
 
     fun typeLabel(): String = when (type) {
         LayerType.IMAGE -> "Image layer"
         LayerType.PAINT -> "Paint layer"
         LayerType.TEXT -> "Type layer"
+        LayerType.SHAPE -> "Shape layer"
+        LayerType.ADJUSTMENT -> "Adjustment layer"
+        LayerType.GROUP -> "Group"
     }
 
     /** Bounds in document coordinates. */
@@ -134,10 +195,13 @@ class Layer(
                 val h = textSize * 1.25f * lines.size
                 RectF(offsetX, offsetY, offsetX + max(w, 10f), offsetY + h)
             }
+            LayerType.SHAPE -> RectF(offsetX, offsetY, offsetX + shapeW, offsetY + shapeH)
+            LayerType.ADJUSTMENT, LayerType.GROUP ->
+                RectF(0f, 0f, docW.toFloat(), docH.toFloat())
             else -> {
                 val b = bitmap
                 if (b == null) RectF(offsetX, offsetY, offsetX + docW, offsetY + docH)
-                else RectF(offsetX, offsetY, offsetX + b.width, offsetY + b.height)
+                else RectF(offsetX, offsetY, offsetX + b.width * scaleX, offsetY + b.height * scaleY)
             }
         }
     }
@@ -161,24 +225,60 @@ class Document(
     var height: Int,
     /** Bottom layer first, top layer last (Photoshop panel shows reversed). */
     val layers: MutableList<Layer> = mutableListOf(),
-    var selectedId: String? = null
+    var selectedId: String? = null,
+    val paths: MutableList<SavedPath> = mutableListOf()
 ) {
     fun selected(): Layer? = layers.firstOrNull { it.id == selectedId } ?: layers.lastOrNull()
 
     fun deepCopy(): Document = Document(
         id, name, width, height,
-        layers.map { it.deepCopy() }.toMutableList(), selectedId
+        layers.map { it.deepCopy() }.toMutableList(), selectedId,
+        paths.map { it.deepCopy() }.toMutableList()
     )
 
-    /** Flatten visible layers honouring order, opacity, fill, blend, adjustments. */
+    fun groupOf(layer: Layer): Layer? =
+        layer.groupId?.let { gid -> layers.firstOrNull { it.id == gid && it.type == LayerType.GROUP } }
+
+    /** Flatten visible layers honouring order, opacity, fill, blend, adjustments,
+     *  masks, effects, transforms, groups and adjustment layers. */
     fun composite(): Bitmap {
         val out = Bitmap.createBitmap(max(1, width), max(1, height), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         for (layer in layers) {
             if (!layer.visible) continue
+            if (layer.type == LayerType.GROUP) continue
+            val group = groupOf(layer)
+            if (group != null && !group.visible) continue
             val alpha = (layer.opacity.coerceIn(0, 100) * layer.fill.coerceIn(0, 100) / 100f * 255f / 100f)
                 .roundToInt().coerceIn(0, 255)
             if (alpha == 0) continue
+
+            if (layer.type == LayerType.ADJUSTMENT) {
+                // Re-draw everything below through this layer's colour matrix.
+                val below = out.copy(Bitmap.Config.ARGB_8888, false)
+                val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    this.alpha = alpha
+                    colorFilter = ColorMatrixColorFilter(layer.adj.toColorMatrix())
+                    if (layer.maskEnabled) layer.mask?.let { m ->
+                        // Masked adjustment: erase where mask is black via temp.
+                        val masked = below.copy(Bitmap.Config.ARGB_8888, true)
+                        val mc = Canvas(masked)
+                        val mp = Paint().apply {
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                        }
+                        mc.drawBitmap(m, layer.offsetX, layer.offsetY, mp)
+                        canvas.drawBitmap(masked, 0f, 0f, this)
+                        masked.recycle(); below.recycle()
+                        return@apply
+                    }
+                }
+                if (!(layer.maskEnabled && layer.mask != null)) {
+                    canvas.drawBitmap(below, 0f, 0f, p)
+                    below.recycle()
+                }
+                continue
+            }
+
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 this.alpha = alpha
                 colorFilter = ColorMatrixColorFilter(layer.adj.toColorMatrix())
@@ -188,57 +288,180 @@ class Document(
                     layer.blend.mode?.let { xfermode = PorterDuffXfermode(it) }
                 }
             }
-            when (layer.type) {
-                LayerType.TEXT -> {
-                    val tp = layer.textPaint().apply {
-                        this.alpha = alpha
-                        colorFilter = paint.colorFilter
-                        xfermode = paint.xfermode
-                        if (Build.VERSION.SDK_INT >= 29) blendMode = paint.blendMode
+            val needsTemp = (layer.maskEnabled && layer.mask != null) || layer.effects.anyOn() ||
+                layer.rotation != 0f || layer.scaleX != 1f || layer.scaleY != 1f ||
+                layer.type == LayerType.SHAPE
+            if (!needsTemp) {
+                drawLayerContent(canvas, layer, paint, alpha)
+            } else {
+                val temp = Bitmap.createBitmap(max(1, width), max(1, height), Bitmap.Config.ARGB_8888)
+                val tc = Canvas(temp)
+                val b = layer.bounds(width, height)
+                tc.save()
+                tc.translate(b.centerX(), b.centerY())
+                tc.rotate(layer.rotation)
+                tc.scale(layer.scaleX, layer.scaleY)
+                tc.translate(-b.centerX(), -b.centerY())
+                drawLayerContent(tc, layer, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG), 255)
+                tc.restore()
+                if (layer.maskEnabled) layer.mask?.let { m ->
+                    val mp = Paint().apply {
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
                     }
-                    val lines = layer.text.split("\n")
-                    var y = layer.offsetY + layer.textSize
-                    for (line in lines) {
-                        canvas.drawText(line, layer.offsetX, y, tp)
-                        y += layer.textSize * 1.25f
-                    }
+                    tc.drawBitmap(m, layer.offsetX, layer.offsetY, mp)
                 }
-                else -> layer.bitmap?.let { canvas.drawBitmap(it, layer.offsetX, layer.offsetY, paint) }
+                drawEffects(canvas, temp, layer)
+                canvas.drawBitmap(temp, 0f, 0f, paint)
+                temp.recycle()
             }
         }
         return out
     }
+
+    private fun drawLayerContent(canvas: Canvas, layer: Layer, paint: Paint, alpha: Int) {
+        when (layer.type) {
+            LayerType.TEXT -> {
+                val tp = layer.textPaint().apply {
+                    this.alpha = alpha
+                    colorFilter = paint.colorFilter
+                    xfermode = paint.xfermode
+                    if (Build.VERSION.SDK_INT >= 29) blendMode = paint.blendMode
+                }
+                val lines = layer.text.split("\n")
+                var y = layer.offsetY + layer.textSize
+                for (line in lines) {
+                    canvas.drawText(line, layer.offsetX, y, tp)
+                    y += layer.textSize * 1.25f
+                }
+            }
+            LayerType.SHAPE -> drawShape(canvas, layer, paint)
+            else -> layer.bitmap?.let { canvas.drawBitmap(it, layer.offsetX, layer.offsetY, paint) }
+        }
+    }
+
+    private fun drawEffects(canvas: Canvas, content: Bitmap, layer: Layer) {
+        val fx = layer.effects
+        fun silhouette(color: Int, a: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            alpha = a
+            colorFilter = android.graphics.PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+        }
+        if (fx.glow) {
+            val p = silhouette(fx.glowColor, (fx.glowOpacity * 2.55f).roundToInt().coerceIn(0, 255))
+            p.maskFilter = android.graphics.BlurMaskFilter(
+                max(1f, fx.glowSize), android.graphics.BlurMaskFilter.Blur.NORMAL
+            )
+            canvas.drawBitmap(content, 0f, 0f, p)
+        }
+        if (fx.shadow) {
+            val p = silhouette(fx.shadowColor, (fx.shadowOpacity * 2.55f).roundToInt().coerceIn(0, 255))
+            p.maskFilter = android.graphics.BlurMaskFilter(
+                max(1f, fx.shadowSize * 0.6f), android.graphics.BlurMaskFilter.Blur.NORMAL
+            )
+            val off = fx.shadowSize * 0.55f
+            canvas.drawBitmap(content, off, off, p)
+        }
+        if (fx.stroke) {
+            val p = silhouette(fx.strokeColor, 255)
+            val r = max(1f, fx.strokeSize)
+            var a = 0.0
+            while (a < Math.PI * 2) {
+                canvas.drawBitmap(
+                    content,
+                    (Math.cos(a) * r).toFloat(), (Math.sin(a) * r).toFloat(), p
+                )
+                a += Math.PI / 8
+            }
+        }
+    }
+
 }
 
-/** Bounded undo/redo over whole-document snapshots. */
+/** Draw a shape layer's vector shape into a canvas. */
+fun drawShape(canvas: Canvas, layer: Layer, basePaint: Paint) {
+    val p = Paint(basePaint).apply {
+        color = layer.shapeColor
+        style = Paint.Style.FILL
+        colorFilter = basePaint.colorFilter
+    }
+    val x = layer.offsetX; val y = layer.offsetY
+    val w = max(2f, layer.shapeW); val h = max(2f, layer.shapeH)
+    when (layer.shapeKind) {
+        ShapeKind.RECT -> canvas.drawRect(x, y, x + w, y + h, p)
+        ShapeKind.ROUND_RECT -> canvas.drawRoundRect(
+            RectF(x, y, x + w, y + h), min(w, h) * 0.18f, min(w, h) * 0.18f, p
+        )
+        ShapeKind.ELLIPSE -> canvas.drawOval(RectF(x, y, x + w, y + h), p)
+        ShapeKind.LINE -> {
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = max(2f, min(w, h) * 0.06f)
+            p.strokeCap = Paint.Cap.ROUND
+            canvas.drawLine(x, y + h, x + w, y, p)
+        }
+        ShapeKind.STAR -> {
+            val path = android.graphics.Path()
+            val cx = x + w / 2f; val cy = y + h / 2f
+            val outer = min(w, h) / 2f; val inner = outer * 0.45f
+            for (i in 0 until 10) {
+                val r = if (i % 2 == 0) outer else inner
+                val ang = -Math.PI / 2 + i * Math.PI / 5
+                val px = cx + (Math.cos(ang) * r).toFloat()
+                val py = cy + (Math.sin(ang) * r).toFloat()
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            path.close()
+            canvas.drawPath(path, p)
+        }
+    }
+}
+
+/** Bounded undo/redo over whole-document snapshots, with step labels. */
 class History(private val limit: Int = 25) {
-    private val undoStack = ArrayDeque<Document>()
-    private val redoStack = ArrayDeque<Document>()
+    private val undoStack = ArrayDeque<Pair<String, Document>>()
+    private val redoStack = ArrayDeque<Pair<String, Document>>()
     val canUndo get() = undoStack.isNotEmpty()
     val canRedo get() = redoStack.isNotEmpty()
+    val undoLabels: List<String> get() = undoStack.map { it.first }
+    val redoLabels: List<String> get() = redoStack.map { it.first }
 
     /** Call BEFORE mutating the document. */
-    fun push(doc: Document) {
-        undoStack.addLast(doc.deepCopy())
-        // Cap by count AND bytes: full-bitmap snapshots of a 2048px document
-        // are ~16MB per layer, so 25 of them could OOM a phone.
+    fun push(doc: Document, label: String = "Edit") {
+        undoStack.addLast(label to doc.deepCopy())
         val byteCap = 160L * 1024 * 1024
         while (undoStack.size > 1 &&
-            (undoStack.size > limit || undoStack.sumOf { docMemoryBytes(it) } > byteCap)
+            (undoStack.size > limit || undoStack.sumOf { docMemoryBytes(it.second) } > byteCap)
         ) undoStack.removeFirst()
         redoStack.clear()
     }
 
     fun undo(current: Document): Document? {
         if (undoStack.isEmpty()) return null
-        redoStack.addLast(current.deepCopy())
-        return undoStack.removeLast()
+        val (label, doc) = undoStack.removeLast()
+        redoStack.addLast(label to current.deepCopy())
+        return doc
     }
 
     fun redo(current: Document): Document? {
         if (redoStack.isEmpty()) return null
-        undoStack.addLast(current.deepCopy())
-        return redoStack.removeLast()
+        val (label, doc) = redoStack.removeLast()
+        undoStack.addLast(label to current.deepCopy())
+        return doc
+    }
+
+    /** Jump back [steps] undo entries at once (History panel). */
+    fun jumpBack(current: Document, steps: Int): Document? {
+        var doc = current
+        repeat(steps.coerceAtLeast(1)) {
+            doc = undo(doc) ?: return if (it == 0) null else doc
+        }
+        return doc
+    }
+
+    fun jumpForward(current: Document, steps: Int): Document? {
+        var doc = current
+        repeat(steps.coerceAtLeast(1)) {
+            doc = redo(doc) ?: return if (it == 0) null else doc
+        }
+        return doc
     }
 
     fun clear() { undoStack.clear(); redoStack.clear() }
@@ -409,6 +632,19 @@ fun saveProject(context: Context, doc: Document): Boolean {
                 put("blend", layer.blend.name); put("adj", layer.adj.toJson())
                 put("text", layer.text); put("textSize", layer.textSize.toDouble())
                 put("textColor", layer.textColor); put("bold", layer.bold); put("serif", layer.serif)
+                put("maskEnabled", layer.maskEnabled)
+                put("rotation", layer.rotation.toDouble())
+                put("scaleX", layer.scaleX.toDouble()); put("scaleY", layer.scaleY.toDouble())
+                put("effects", layer.effects.toJson())
+                put("shapeKind", layer.shapeKind.name); put("shapeColor", layer.shapeColor)
+                put("shapeW", layer.shapeW.toDouble()); put("shapeH", layer.shapeH.toDouble())
+                put("groupId", layer.groupId ?: ""); put("groupExpanded", layer.groupExpanded)
+                put("linked", layer.linked)
+            }
+            layer.mask?.let { m ->
+                val f = File(dir, "mask_$index.png")
+                FileOutputStream(f).use { m.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                o.put("maskFile", f.name)
             }
             layer.bitmap?.let { bmp ->
                 val f = File(dir, "layer_$index.png")
@@ -423,6 +659,17 @@ fun saveProject(context: Context, doc: Document): Boolean {
             put("selectedId", doc.selectedId ?: "")
             put("modified", System.currentTimeMillis())
             put("layers", layersJson)
+            val pathsJson = JSONArray()
+            doc.paths.forEachIndexed { i, path ->
+                val po = JSONObject().apply { put("name", path.name) }
+                path.mask?.let { m ->
+                    val f = File(dir, "path_$i.png")
+                    FileOutputStream(f).use { m.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    po.put("file", f.name)
+                }
+                pathsJson.put(po)
+            }
+            put("paths", pathsJson)
         }
         File(dir, "project.json").writeText(root.toString())
         true
@@ -482,17 +729,46 @@ fun loadProject(context: Context, id: String): Document? {
                     textSize = lo.optDouble("textSize", 96.0).toFloat(),
                     textColor = lo.optInt("textColor", Color.WHITE),
                     bold = lo.optBoolean("bold", false),
-                    serif = lo.optBoolean("serif", true)
+                    serif = lo.optBoolean("serif", true),
+                    mask = lo.optString("maskFile", "").takeIf { it.isNotEmpty() }?.let { mf ->
+                        BitmapFactory.decodeFile(File(dir, mf).absolutePath)
+                            ?.let { if (it.isMutable && it.config == Bitmap.Config.ARGB_8888) it
+                                    else it.copy(Bitmap.Config.ARGB_8888, true) }
+                    },
+                    maskEnabled = lo.optBoolean("maskEnabled", true),
+                    rotation = lo.optDouble("rotation", 0.0).toFloat(),
+                    scaleX = lo.optDouble("scaleX", 1.0).toFloat(),
+                    scaleY = lo.optDouble("scaleY", 1.0).toFloat(),
+                    effects = LayerEffects.fromJson(lo.optJSONObject("effects")),
+                    shapeKind = try { ShapeKind.valueOf(lo.optString("shapeKind", "RECT")) }
+                                catch (_: Exception) { ShapeKind.RECT },
+                    shapeColor = lo.optInt("shapeColor", Color.rgb(49, 168, 255)),
+                    shapeW = lo.optDouble("shapeW", 300.0).toFloat(),
+                    shapeH = lo.optDouble("shapeH", 200.0).toFloat(),
+                    groupId = lo.optString("groupId", "").ifEmpty { null },
+                    groupExpanded = lo.optBoolean("groupExpanded", true),
+                    linked = lo.optBoolean("linked", false)
                 )
             )
         }
         if (layers.isEmpty()) return null
+        val paths = mutableListOf<SavedPath>()
+        val parr = o.optJSONArray("paths")
+        if (parr != null) for (i in 0 until parr.length()) {
+            val po = parr.getJSONObject(i)
+            val mf = po.optString("file", "")
+            val m = if (mf.isNotEmpty()) BitmapFactory.decodeFile(File(dir, mf).absolutePath)
+                ?.let { if (it.isMutable && it.config == Bitmap.Config.ARGB_8888) it
+                        else it.copy(Bitmap.Config.ARGB_8888, true) } else null
+            paths.add(SavedPath(po.optString("name", "Path ${i + 1}"), m))
+        }
         Document(
             id = o.optString("id", id), name = o.optString("name", "Untitled"),
             width = o.optInt("width", 1080).coerceIn(16, MAX_DOC_DIMENSION),
             height = o.optInt("height", 1080).coerceIn(16, MAX_DOC_DIMENSION),
             layers = layers,
-            selectedId = o.optString("selectedId", "").ifEmpty { layers.last().id }
+            selectedId = o.optString("selectedId", "").ifEmpty { layers.last().id },
+            paths = paths
         )
     } catch (_: Exception) {
         null
@@ -570,5 +846,7 @@ fun formatBytes(bytes: Long): String = when {
 }
 
 fun docMemoryBytes(doc: Document): Long =
-    doc.layers.sumOf { (it.bitmap?.byteCount ?: 0).toLong() } +
+    doc.layers.sumOf {
+        (it.bitmap?.byteCount ?: 0).toLong() + (it.mask?.byteCount ?: 0).toLong()
+    } + doc.paths.sumOf { (it.mask?.byteCount ?: 0).toLong() } +
         doc.width.toLong() * doc.height * 4

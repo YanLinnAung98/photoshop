@@ -136,6 +136,61 @@ fun ShwePhotoApp() {
         }
     }
 
+    // Open PSD / DNG / RAW / any image file.
+    val openFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                var displayName = "Untitled"
+                try {
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val idx = cursor.getColumnIndex(
+                            android.provider.OpenableColumns.DISPLAY_NAME
+                        )
+                        if (idx >= 0 && cursor.moveToFirst()) {
+                            displayName = cursor.getString(idx) ?: displayName
+                        }
+                    }
+                } catch (_: Exception) { }
+                val lower = displayName.lowercase()
+                if (lower.endsWith(".psd")) {
+                    val result = withContext(Dispatchers.IO) {
+                        val bytes = try {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        } catch (_: Exception) { null }
+                        if (bytes == null) null to "PSD file ဖတ်မရပါ"
+                        else importPsd(bytes, displayName.removeSuffix(".psd"))
+                    }
+                    val (psdDoc, message) = result
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    if (psdDoc != null) openDocument(psdDoc)
+                } else {
+                    val bmp = withContext(Dispatchers.IO) { decodeImage(context, uri) }
+                    if (bmp == null) {
+                        Toast.makeText(
+                            context,
+                            "ဒီ file ကို ဒီဖုန်းမှာ ဖွင့်လို့ မရပါ " +
+                                "(RAW/DNG က ဖုန်း decoder ထောက်ပံ့မှ ရပါတယ်)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        openDocument(documentFromPhoto(
+                            displayName.substringBeforeLast('.'), bmp
+                        ))
+                        if (lower.endsWith(".dng") || lower.endsWith(".raw") ||
+                            lower.endsWith(".cr2") || lower.endsWith(".nef") ||
+                            lower.endsWith(".arw")
+                        ) {
+                            Toast.makeText(context, "RAW/DNG preview ဖွင့်ပြီးပါပြီ",
+                                Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     when (screen) {
         Screen.EDITOR -> {
             val d = doc
@@ -164,6 +219,8 @@ fun ShwePhotoApp() {
             refreshKey = homeRefresh,
             onNewDocument = { name, w, h -> openDocument(newBlankDocument(name, w, h)) },
             onOpenPhoto = { openPhotoLauncher.launch("image/*") },
+            onOpenFile = { openFileLauncher.launch("*/*") },
+            onTemplate = { kind -> openDocument(templateDocument(kind)) },
             onOpenProject = { meta ->
                 scope.launch {
                     val loaded = withContext(Dispatchers.IO) { loadProject(context, meta.id) }
@@ -211,6 +268,8 @@ fun HomeScreen(
     refreshKey: Int,
     onNewDocument: (String, Int, Int) -> Unit,
     onOpenPhoto: () -> Unit,
+    onOpenFile: () -> Unit = {},
+    onTemplate: (String) -> Unit = {},
     onOpenProject: (ProjectMeta) -> Unit,
     onSettings: () -> Unit,
     onRoadmap: () -> Unit
@@ -269,6 +328,39 @@ fun HomeScreen(
                 trailing = { Text("›", color = PsMuted, fontSize = 18.sp) }
             ) { onOpenPhoto() }
 
+            HomeRow(
+                thumb = {
+                    Box(Modifier.size(width = 46.dp, height = 34.dp).background(Color(0xFF001E36))
+                        .border(1.dp, PsBlue), contentAlignment = Alignment.Center) {
+                        Text("PSD", color = PsBlue, fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                },
+                title = "Open PSD / DNG / RAW",
+                subtitle = "PSD layer ပါ ဖွင့် · DNG/RAW preview (ဖုန်းထောက်ပံ့ရင်)",
+                trailing = { Text("›", color = PsMuted, fontSize = 18.sp) }
+            ) { onOpenFile() }
+
+            Text("Templates", color = Color.White, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 14.dp, top = 18.dp, bottom = 6.dp))
+            listOf(
+                Triple("poster", "Movie Poster Template", "1920 × 1080 · စာသား/line layer ပါ"),
+                Triple("thumbnail", "YouTube Thumbnail", "1280 × 720 · headline layer ပါ"),
+                Triple("facebook", "Facebook Post", "1080 × 1080 · card + စာသား"),
+                Triple("shop", "Shop Promo", "1080 × 1080 · price badge ပါ"),
+                Triple("idphoto", "ID Photo", "1050 × 1350 · frame + photo area")
+            ).forEach { (kind, title, subtitle) ->
+                HomeRow(
+                    thumb = { PresetThumb(16, 9) },
+                    title = title, subtitle = subtitle,
+                    trailing = {
+                        Icon(Icons.Filled.Add, "Use template", tint = PsBlue,
+                            modifier = Modifier.size(20.dp))
+                    }
+                ) { onTemplate(kind) }
+            }
+
             Text("Recent Files", color = Color.White, fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 14.dp, top = 18.dp, bottom = 6.dp))
@@ -303,7 +395,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "Phase 1 · Layer editor အစစ် · Internet မလို · Generative Fill မပါ",
+                "Phase 1+2+3 အပြည့်အစုံ · Internet မလို · Generative Fill မပါ",
                 color = Color(0xFF777777), fontSize = 10.sp,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
@@ -444,7 +536,7 @@ fun SettingsScreen(
             PsButton("Features / Roadmap") { onRoadmap() }
             Spacer(Modifier.height(18.dp))
             Text(
-                "ShwePhoto Pro Phase 1\nOffline editor — internet permission မပါပါ၊ " +
+                "ShwePhoto Pro (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
                     "account မလိုပါ၊ ပုံတွေ ဖုန်းအပြင် မထွက်ပါ။\n" +
                     "Export: Pictures/ShwePhotoPro",
                 color = PsMuted, fontSize = 11.sp
@@ -457,54 +549,61 @@ fun SettingsScreen(
 @Composable
 fun RoadmapScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(PsBg)) {
-        AppTopBar("Features / Roadmap", "အစုံလင်ဆုံး ဖြစ်အောင် အဆင့်ဆင့်", onBack = onBack)
+        AppTopBar("Features", "Phase 1 + 2 + 3 အပြည့်အစုံ", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
         ) {
             RoadmapPhase(
-                "Phase 1 — အခု ရပြီ ✓", done = true,
+                "Phase 1 — ပြီးပြီ ✓", done = true,
                 items = listOf(
                     "New Document preset + Custom size + Open Photo",
-                    "Layer အစစ်: Image / Paint / Type layer၊ duplicate၊ delete၊ reorder၊ rename၊ lock",
-                    "Visibility eye · Opacity · Fill · Blend Mode ၇ မျိုး",
-                    "Move · Brush (size/hardness/opacity/flow) · Eraser · Eyedropper",
-                    "Marquee selection + Fill / Delete",
-                    "Crop (ratio preset + apply)",
-                    "Gradient fill · Type layer (မြန်မာစာ၊ serif/sans၊ bold၊ အရောင်)",
-                    "Hand pan · Zoom · pinch zoom · rulers/guides/grid",
-                    "Adjustments: Exposure/Contrast/Highlights/Shadows/Saturation/Temperature",
-                    "Histogram + Curves (apply) · Film preset ၇ မျိုး",
-                    "Undo/Redo ၂၅ ဆင့် · Autosave · Recent Files",
-                    "Export PNG (transparent) / JPG → Pictures/ShwePhotoPro + Share"
+                    "Layer: Image / Paint / Type၊ duplicate၊ delete၊ reorder၊ rename၊ lock",
+                    "Visibility · Opacity · Fill · Blend Mode ၇ မျိုး",
+                    "Move · Brush · Eraser · Eyedropper · Marquee · Crop · Gradient · Type",
+                    "Hand · Zoom · pinch zoom · rulers/guides/grid",
+                    "Adjustments + Histogram + Curves + Film preset ၇ မျိုး",
+                    "Undo/Redo · Autosave · Recent Files · Export PNG/JPG + Share"
                 )
             )
             RoadmapPhase(
-                "Phase 2 — နောက်တစ်ဆင့်", done = false,
+                "Phase 2 — ပြီးပြီ ✓", done = true,
                 items = listOf(
-                    "Layer Mask + mask brush",
-                    "Lasso · Magic Wand · Quick Select",
-                    "Clone Stamp · Healing Brush",
-                    "Warp · Liquify · Perspective transform",
-                    "Adjustment Layers (layer အဖြစ်)",
-                    "Layer Effects (fx): shadow / stroke / glow မဟုတ်တဲ့ သန့်ရှင်းတဲ့ effect",
-                    "Shapes · Pen path",
-                    "Batch export · Layer group / link"
+                    "Layer Mask: add/delete/apply/disable၊ mask brush (အမည်း=ဖျောက် အဖြူ=ပြ)",
+                    "Selection: Lasso · Magic Wand (tolerance) · Quick Select · Feather · Invert",
+                    "Selection Fill / Delete / Copy to Layer · marching-ants outline",
+                    "Clone Stamp (source point) · Healing Brush (blend approximation)",
+                    "Transform: rotate/scale/flip (numeric + tool) · Perspective · Warp bulge/twist",
+                    "Liquify push brush",
+                    "Adjustment Layers (အောက်က layer အားလုံးကို သက်ရောက်)",
+                    "Layer Effects fx: Drop Shadow · Stroke · Outer Glow",
+                    "Shapes: Rectangle / Rounded / Ellipse / Line / Star",
+                    "Layer Groups (collapse/expand) · Link layers",
+                    "Channels R/G/B preview · Paths (selection သိမ်း/ပြန်တင်)",
+                    "History panel (အဆင့်အမည်နဲ့ jump) · Properties numeric fields",
+                    "Canvas/Image Size · Rotate/Flip canvas · Batch Export"
                 )
             )
             RoadmapPhase(
-                "Phase 3 — အဆင့်မြင့်", done = false,
+                "Phase 3 — ပြီးပြီ ✓", done = true,
                 items = listOf(
-                    "Offline background cutout (လူ/အရာဝတ္ထု ဖြတ်၊ transparent PNG)",
-                    "Poster / Thumbnail template များ",
-                    "PSD အခြေခံ import/export",
-                    "RAW / DNG အခြေခံ ဖွင့်ခြင်း",
-                    "Stylus pressure (S Pen) support"
+                    "Background Remover: နောက်ခံနှိပ်ဖြတ် (tolerance/feather) + Erase/Restore edge brush",
+                    "Templates: Poster · Thumbnail · Facebook · Shop Promo · ID Photo",
+                    "PSD Export: layer ပါ PSD file (Downloads/ShwePhotoPro)",
+                    "PSD Import: layer တွေ ဖွင့် (မရရင် composite ပုံ)",
+                    "RAW/DNG: ဖုန်း decoder ထောက်ပံ့ရင် preview ဖွင့်",
+                    "Stylus pressure: S Pen ဖိအားအလိုက် brush size/opacity",
+                    "Brush preset · Recent colours"
                 )
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Generative Fill / cloud AI မပါပါ — Yan မသုံးတဲ့အတွက် ရည်ရွယ်ချက်ရှိရှိ ချန်ထားတာပါ။ " +
-                    "Tool bar မှာ Lasso နဲ့ Clone Stamp က Phase 2 လို့ မှတ်ထားပါတယ်၊ အလုပ်လုပ်သလို ဟန်မဆောင်ထားပါ။",
+                "ရိုးသားတဲ့ ကန့်သတ်ချက်များ:\n" +
+                    "• Background Remover က အရောင်အခြေခံ (AI မဟုတ်) — နောက်ခံရိုးရှင်းပြီး " +
+                    "အရောင်ကွဲရင် အကောင်းဆုံးပါ။\n" +
+                    "• Healing Brush က sample-and-blend approximation ပါ။\n" +
+                    "• PSD က အခြေခံ layer PSD ပါ — text/smart object/adjustment layer တွေ " +
+                    "raster ဖြစ်သွားပါမယ်၊ Photoshop အပြည့်အဝ မဟုတ်ပါ။\n" +
+                    "• Generative Fill / cloud AI မပါပါ — Yan မသုံးတဲ့အတွက် ရည်ရွယ်ချက်ရှိရှိ ချန်ထားတာပါ။",
                 color = PsMuted, fontSize = 11.sp
             )
             Spacer(Modifier.height(24.dp))

@@ -101,7 +101,32 @@ fun OptionsBar(
     gradientToTransparent: Boolean, onGradientToTransparent: (Boolean) -> Unit,
     onApplyGradient: () -> Unit,
     onEditText: () -> Unit,
-    settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
+    settings: AppSettings, onSettingsChange: (AppSettings) -> Unit,
+    // Phase 2/3
+    selectMode: SelectMode = SelectMode.LASSO, onSelectMode: (SelectMode) -> Unit = {},
+    tolerance: Float = 32f, onTolerance: (Float) -> Unit = {},
+    featherAmt: Float = 0f, onFeather: (Float) -> Unit = {},
+    onApplyFeather: () -> Unit = {},
+    hasSelection: Boolean = false,
+    onInvertSelection: () -> Unit = {}, onSelectAll: () -> Unit = {},
+    onClearSelection: () -> Unit = {}, onCopySelection: () -> Unit = {},
+    healing: Boolean = false, onHealing: (Boolean) -> Unit = {},
+    cloneSetSource: Boolean = false, onCloneSetSource: (Boolean) -> Unit = {},
+    hasCloneSource: Boolean = false,
+    shapeKind: ShapeKind = ShapeKind.RECT, onShapeKind: (ShapeKind) -> Unit = {},
+    warpBulge: Float = 0f, onWarpBulge: (Float) -> Unit = {},
+    warpTwist: Float = 0f, onWarpTwist: (Float) -> Unit = {},
+    onApplyWarp: () -> Unit = {},
+    liquifySize: Float = 120f, onLiquifySize: (Float) -> Unit = {},
+    liquifyStrength: Float = 60f, onLiquifyStrength: (Float) -> Unit = {},
+    maskEdit: Boolean = false, maskPaintWhite: Boolean = false,
+    onMaskPaintWhite: (Boolean) -> Unit = {},
+    recentColors: List<Color> = emptyList(),
+    bgMode: BgMode = BgMode.REMOVE, onBgMode: (BgMode) -> Unit = {},
+    bgTolerance: Float = 36f, onBgTolerance: (Float) -> Unit = {},
+    bgFeather: Float = 2f, onBgFeather: (Float) -> Unit = {},
+    onRotateLayer: (Float) -> Unit = {}, onScaleLayer: (Float) -> Unit = {},
+    onFlipLayer: (Boolean) -> Unit = {}
 ) {
     Row(
         Modifier.fillMaxWidth().background(PsPanel2)
@@ -111,9 +136,10 @@ fun OptionsBar(
         horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Text(tool.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        if (tool.phase2) {
-            PsChip("Phase 2", active = true)
-            Text("ဒီ tool က Phase 2 မှာ အလုပ်လုပ်ပါမယ်", color = PsMuted, fontSize = 10.sp)
+        if (maskEdit && (tool == Tool.BRUSH || tool == Tool.ERASER)) {
+            PsChip("MASK EDIT", active = true)
+            PsChip("Hide (black)", active = !maskPaintWhite) { onMaskPaintWhite(false) }
+            PsChip("Reveal (white)", active = maskPaintWhite) { onMaskPaintWhite(true) }
         }
         when (tool) {
             Tool.BRUSH, Tool.ERASER -> {
@@ -121,19 +147,97 @@ fun OptionsBar(
                 MiniSlider("Hardness", brushHardness, 0f..100f, "${brushHardness.roundToInt()}%", onBrushHardness)
                 MiniSlider("Opacity", brushOpacity, 1f..100f, "${brushOpacity.roundToInt()}%", onBrushOpacity)
                 MiniSlider("Flow", brushFlow, 1f..100f, "${brushFlow.roundToInt()}%", onBrushFlow)
-                if (tool == Tool.BRUSH) ColorSwatches(fgColor, onFgColor)
+                // Brush presets
+                PsChip("Soft") { onBrushHardness(20f); onBrushOpacity(70f) }
+                PsChip("Hard") { onBrushHardness(100f); onBrushOpacity(100f) }
+                PsChip("Fine") { onBrushSize(8f); onBrushHardness(90f) }
+                PsChip("Big") { onBrushSize(160f); onBrushHardness(40f) }
+                if (tool == Tool.BRUSH && !maskEdit) ColorSwatches(fgColor, onFgColor)
+                if (recentColors.isNotEmpty() && tool == Tool.BRUSH) {
+                    Text("Recent", color = PsMuted, fontSize = 9.sp)
+                    recentColors.forEach { c ->
+                        Box(Modifier.size(18.dp).clip(CircleShape).background(c)
+                            .border(1.dp, PsLine, CircleShape).clickable { onFgColor(c) })
+                    }
+                }
             }
-            Tool.MOVE -> Text("Layer ကို ဆွဲရွှေ့ပါ · Properties မှာ တိကျတဲ့ တန်ဖိုး ချိန်နိုင်ပါတယ်",
+            Tool.MOVE -> Text("Layer ဆွဲရွှေ့ပါ · linked/group layer တွေ အတူရွှေ့ပါတယ်",
                 color = PsMuted, fontSize = 10.sp)
-            Tool.MARQUEE -> {
+            Tool.MARQUEE, Tool.LASSO -> {
+                if (tool == Tool.LASSO) {
+                    PsChip("Lasso", active = selectMode == SelectMode.LASSO) { onSelectMode(SelectMode.LASSO) }
+                    PsChip("Magic Wand", active = selectMode == SelectMode.WAND) { onSelectMode(SelectMode.WAND) }
+                    PsChip("Quick Select", active = selectMode == SelectMode.QUICK) { onSelectMode(SelectMode.QUICK) }
+                    if (selectMode != SelectMode.LASSO) {
+                        MiniSlider("Tolerance", tolerance, 0f..120f, "${tolerance.roundToInt()}", onTolerance)
+                    }
+                    if (selectMode == SelectMode.QUICK) {
+                        MiniSlider("Brush", brushSize, 10f..300f, "${brushSize.roundToInt()} px", onBrushSize)
+                    }
+                }
                 Text(
-                    if (selection == null) "ဧရိယာ ဆွဲရွေးပါ"
-                    else "${selection.width().roundToInt()} × ${selection.height().roundToInt()} px",
+                    if (!hasSelection) "ဧရိယာ ရွေးပါ"
+                    else selection?.let { "${it.width().roundToInt()} × ${it.height().roundToInt()} px" } ?: "Selected",
                     color = PsMuted, fontSize = 10.sp
                 )
                 PsChip("Fill") { onFillSelection() }
                 PsChip("Delete") { onDeleteSelection() }
+                PsChip("Copy to Layer") { onCopySelection() }
+                PsChip("Invert") { onInvertSelection() }
+                PsChip("All") { onSelectAll() }
+                PsChip("None") { onClearSelection() }
+                MiniSlider("Feather", featherAmt, 0f..40f, "${featherAmt.roundToInt()} px", onFeather)
+                PsChip("Apply Feather") { onApplyFeather() }
                 ColorSwatches(fgColor, onFgColor)
+            }
+            Tool.CLONE -> {
+                PsChip("Clone", active = !healing) { onHealing(false) }
+                PsChip("Healing", active = healing) { onHealing(true) }
+                PsChip(if (hasCloneSource) "Source ✓ — ပြန်ရွေး" else "Set Source",
+                    active = cloneSetSource) { onCloneSetSource(!cloneSetSource) }
+                MiniSlider("Size", brushSize, 5f..300f, "${brushSize.roundToInt()} px", onBrushSize)
+                MiniSlider("Opacity", brushOpacity, 1f..100f, "${brushOpacity.roundToInt()}%", onBrushOpacity)
+                Text(
+                    if (cloneSetSource) "Canvas နှိပ်ပြီး source point ရွေးပါ"
+                    else if (!hasCloneSource) "အရင် Set Source နှိပ်ပြီး source ရွေးပါ"
+                    else "ဆွဲပြီး clone/heal လုပ်ပါ",
+                    color = PsMuted, fontSize = 10.sp
+                )
+            }
+            Tool.SHAPE -> {
+                ShapeKind.entries.forEach { k ->
+                    PsChip(k.label, active = shapeKind == k) { onShapeKind(k) }
+                }
+                ColorSwatches(fgColor, onFgColor)
+                Text("Canvas မှာ ဆွဲပြီး shape ထည့်ပါ", color = PsMuted, fontSize = 10.sp)
+            }
+            Tool.TRANSFORM -> {
+                PsChip("⟲ 15°") { onRotateLayer(-15f) }
+                PsChip("⟳ 15°") { onRotateLayer(15f) }
+                PsChip("Scale −") { onScaleLayer(0.9f) }
+                PsChip("Scale +") { onScaleLayer(1.1f) }
+                PsChip("Flip H") { onFlipLayer(true) }
+                PsChip("Flip V") { onFlipLayer(false) }
+                Text("တိကျတဲ့ တန်ဖိုးတွေ Properties မှာ ချိန်နိုင်ပါတယ်",
+                    color = PsMuted, fontSize = 10.sp)
+            }
+            Tool.WARP -> {
+                MiniSlider("Bulge", warpBulge, -100f..100f, "${warpBulge.roundToInt()}", onWarpBulge)
+                MiniSlider("Twist", warpTwist, -100f..100f, "${warpTwist.roundToInt()}", onWarpTwist)
+                PsChip("Apply Warp", active = true) { onApplyWarp() }
+                MiniSlider("Liquify Size", liquifySize, 20f..400f, "${liquifySize.roundToInt()} px", onLiquifySize)
+                MiniSlider("Strength", liquifyStrength, 5f..100f, "${liquifyStrength.roundToInt()}%", onLiquifyStrength)
+                Text("Canvas ဆွဲရင် Liquify push", color = PsMuted, fontSize = 10.sp)
+            }
+            Tool.BGREMOVE -> {
+                PsChip("Remove BG", active = bgMode == BgMode.REMOVE) { onBgMode(BgMode.REMOVE) }
+                PsChip("Erase Edge", active = bgMode == BgMode.ERASE) { onBgMode(BgMode.ERASE) }
+                PsChip("Restore", active = bgMode == BgMode.RESTORE) { onBgMode(BgMode.RESTORE) }
+                MiniSlider("Tolerance", bgTolerance, 0f..140f, "${bgTolerance.roundToInt()}", onBgTolerance)
+                MiniSlider("Feather", bgFeather, 0f..20f, "${bgFeather.roundToInt()} px", onBgFeather)
+                MiniSlider("Brush", brushSize, 5f..300f, "${brushSize.roundToInt()} px", onBrushSize)
+                Text("နောက်ခံကို နှိပ်ပါ · အရောင်အခြေခံ (AI မဟုတ်) · နောက်ခံရိုးရှင်းရင် အကောင်းဆုံး",
+                    color = PsMuted, fontSize = 10.sp)
             }
             Tool.CROP -> {
                 listOf<Pair<String, Float?>>(
@@ -169,7 +273,6 @@ fun OptionsBar(
                 PsChip("+") { onZoomIn() }
                 PsChip("Fit") { onZoomFit() }
             }
-            else -> {}
         }
         Spacer(Modifier.width(6.dp))
         PsChip("Rulers", active = settings.rulers) {
@@ -235,24 +338,105 @@ fun LayersPanel(
     onDuplicate: () -> Unit, onDelete: () -> Unit,
     onMove: (Layer, Int) -> Unit,
     onRename: (Layer) -> Unit,
-    onMaskPhase2: () -> Unit
+    onMaskPhase2: () -> Unit = {},
+    // Phase 2
+    maskEdit: Boolean = false,
+    onMaskTap: (Layer) -> Unit = {},
+    onMaskButton: () -> Unit = {},
+    onFxButton: () -> Unit = {},
+    onAddAdjustment: () -> Unit = {},
+    onGroupButton: () -> Unit = {},
+    onLinkToggle: (Layer) -> Unit = {},
+    onToggleGroup: (Layer) -> Unit = {},
+    channelView: Int = 0, onChannelView: (Int) -> Unit = {},
+    onSavePath: () -> Unit = {},
+    onLoadPath: (SavedPath) -> Unit = {},
+    onDeletePath: (SavedPath) -> Unit = {},
+    hasSelection: Boolean = false
 ) {
     var blendMenu by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(0) } // 0 Layers, 1 Channels, 2 Paths
     val sel = doc.selected()
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.padding(start = 12.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Layers", color = Color.White, fontSize = 11.sp,
-                modifier = Modifier.border(width = 0.dp, color = Color.Transparent)
-                    .padding(bottom = 5.dp))
-            Text("Channels", color = PsMuted, fontSize = 11.sp)
-            Text("Paths", color = PsMuted, fontSize = 11.sp)
+            listOf("Layers", "Channels", "Paths").forEachIndexed { i, label ->
+                Text(label, color = if (tab == i) Color.White else PsMuted, fontSize = 11.sp,
+                    fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.clickable { tab = i }.padding(bottom = 5.dp))
+            }
             Spacer(Modifier.weight(1f))
             Text("≡", color = PsMuted, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
         }
-        Box(Modifier.fillMaxWidth().height(2.dp).background(PsBlue).padding(start = 12.dp))
+        Box(Modifier.fillMaxWidth().height(2.dp).background(PsBlue))
+
+        if (tab == 1) {
+            // Channels
+            Column(Modifier.weight(1f).padding(12.dp)) {
+                Text("Channel ကြည့်ရန် (preview သာ)", color = PsMuted, fontSize = 10.sp)
+                Spacer(Modifier.height(10.dp))
+                listOf("RGB (အရောင်စုံ)" to 0, "Red" to 1, "Green" to 2, "Blue" to 3)
+                    .forEach { (label, ch) ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (channelView == ch) PsSelected else Color.Transparent)
+                                .clickable { onChannelView(ch) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(Modifier.size(width = 38.dp, height = 26.dp)
+                                .background(when (ch) {
+                                    1 -> Color(0xFF8B2E2E); 2 -> Color(0xFF2E7D5B)
+                                    3 -> Color(0xFF2E4A8B); else -> Color(0xFF555555)
+                                }).border(1.dp, Color(0xFF555555)))
+                            Text(label, color = PsText, fontSize = 12.sp)
+                            if (channelView == ch) Text("◉", color = PsBlue, fontSize = 13.sp)
+                        }
+                    }
+            }
+            return@Column
+        }
+        if (tab == 2) {
+            // Paths
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PsChip("Save Selection as Path", active = hasSelection) { onSavePath() }
+                    if (!hasSelection) Text("အရင် selection လုပ်ပါ", color = PsMuted, fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                if (doc.paths.isEmpty()) {
+                    Text("Path မရှိသေးပါ", color = PsMuted, fontSize = 11.sp)
+                }
+                doc.paths.forEach { path ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(Modifier.size(width = 38.dp, height = 26.dp)
+                            .background(Color(0xFF242424)).border(1.dp, Color(0xFF555555))) {
+                            path.mask?.let { m ->
+                                Image(bitmap = remember(path, version) { m.asImageBitmap() },
+                                    contentDescription = path.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                        Text(path.name, color = PsText, fontSize = 12.sp,
+                            modifier = Modifier.weight(1f))
+                        PsChip("Load") { onLoadPath(path) }
+                        Icon(Icons.Filled.Delete, "Delete path", tint = Color(0xFF888888),
+                            modifier = Modifier.size(17.dp).clickable { onDeletePath(path) })
+                    }
+                }
+            }
+            return@Column
+        }
+
         // Blend / Opacity / Fill row
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
@@ -296,13 +480,18 @@ fun LayersPanel(
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState())
         ) {
+            val collapsedGroups = doc.layers
+                .filter { it.type == LayerType.GROUP && !it.groupExpanded }
+                .map { it.id }.toSet()
             doc.layers.asReversed().forEach { layer ->
+                if (layer.groupId != null && layer.groupId in collapsedGroups) return@forEach
                 val isSel = layer.id == doc.selectedId
+                val indent = if (layer.groupId != null) 18.dp else 0.dp
                 Row(
                     Modifier.fillMaxWidth()
                         .background(if (isSel) PsSelected else Color.Transparent)
                         .clickable { onSelect(layer.id) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(start = 10.dp + indent, end = 10.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -312,43 +501,75 @@ fun LayersPanel(
                         tint = if (layer.visible) PsText else Color(0xFF666666),
                         modifier = Modifier.size(18.dp).clickable { onToggleEye(layer) }
                     )
-                    // Thumbnail
-                    Box(
-                        Modifier.size(width = 38.dp, height = 29.dp)
-                            .background(Color(0xFF3A3A3A))
-                            .border(1.dp, Color(0xFF555555))
-                    ) {
-                        when {
-                            layer.type == LayerType.TEXT -> Text("T", color = Color.White,
-                                fontSize = 15.sp, fontFamily = FontFamily.Serif,
-                                modifier = Modifier.align(Alignment.Center))
-                            layer.bitmap != null -> Image(
-                                bitmap = remember(layer.id, version) { layer.bitmap!!.asImageBitmap() },
-                                contentDescription = layer.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                    if (layer.type == LayerType.IMAGE) {
-                        // Mask thumbnail placeholder slot (mask itself is Phase 2)
+                    if (layer.type == LayerType.GROUP) {
+                        Text(if (layer.groupExpanded) "▼" else "▶", color = PsMuted, fontSize = 11.sp,
+                            modifier = Modifier.clickable { onToggleGroup(layer) })
+                        Icon(Icons.Filled.Folder, "Group", tint = Color(0xFFD9A441),
+                            modifier = Modifier.size(20.dp))
+                    } else {
                         Box(
-                            Modifier.size(width = 26.dp, height = 29.dp)
-                                .background(Color(0xFF242424))
+                            Modifier.size(width = 38.dp, height = 29.dp)
+                                .background(Color(0xFF3A3A3A))
                                 .border(1.dp, Color(0xFF555555))
-                                .clickable { onMaskPhase2() },
-                            contentAlignment = Alignment.Center
-                        ) { Text("M", color = Color(0xFF777777), fontSize = 9.sp) }
+                        ) {
+                            when {
+                                layer.type == LayerType.TEXT -> Text("T", color = Color.White,
+                                    fontSize = 15.sp, fontFamily = FontFamily.Serif,
+                                    modifier = Modifier.align(Alignment.Center))
+                                layer.type == LayerType.SHAPE -> Box(
+                                    Modifier.size(18.dp).align(Alignment.Center)
+                                        .background(Color(layer.shapeColor))
+                                )
+                                layer.type == LayerType.ADJUSTMENT -> Text("◐", color = Color.White,
+                                    fontSize = 16.sp, modifier = Modifier.align(Alignment.Center))
+                                layer.bitmap != null -> Image(
+                                    bitmap = remember(layer.id, version) { layer.bitmap!!.asImageBitmap() },
+                                    contentDescription = layer.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        // Mask thumbnail (real when mask exists)
+                        if (layer.mask != null) {
+                            Box(
+                                Modifier.size(width = 29.dp, height = 29.dp)
+                                    .background(Color.White)
+                                    .border(
+                                        if (maskEdit && isSel) 2.dp else 1.dp,
+                                        if (maskEdit && isSel) PsBlue else Color(0xFF555555)
+                                    )
+                                    .clickable { onMaskTap(layer) }
+                            ) {
+                                Image(
+                                    bitmap = remember(layer.id, version, layer.mask) {
+                                        layer.mask!!.asImageBitmap()
+                                    },
+                                    contentDescription = "Layer mask",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (!layer.maskEnabled) {
+                                    Text("✕", color = Color(0xFFE4572E), fontSize = 14.sp,
+                                        modifier = Modifier.align(Alignment.Center))
+                                }
+                            }
+                        }
                     }
                     Column(Modifier.weight(1f).clickable { onRename(layer) }) {
                         Text(layer.name, color = Color(0xFFE6E6E6), fontSize = 11.sp, maxLines = 1)
                         Text(
-                            layer.typeLabel() + if (layer.opacity < 100) " · ${layer.opacity}%" else "",
+                            layer.typeLabel() +
+                                if (layer.opacity < 100) " · ${layer.opacity}%" else "" +
+                                if (layer.mask != null) " · Mask" else "",
                             color = PsMuted, fontSize = 9.sp
                         )
                     }
-                    if (layer.type == LayerType.TEXT)
-                        Text("fx", color = PsMuted, fontSize = 10.sp, fontStyle = FontStyle.Italic)
+                    if (layer.effects.anyOn())
+                        Text("fx", color = PsBlue, fontSize = 10.sp, fontStyle = FontStyle.Italic)
+                    if (layer.linked)
+                        Icon(Icons.Filled.Link, "Linked", tint = PsBlue,
+                            modifier = Modifier.size(14.dp))
                     Icon(
                         if (layer.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
                         "Lock",
@@ -366,26 +587,28 @@ fun LayersPanel(
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.Link, "Link (Phase 2)", tint = Color(0xFF777777),
-                modifier = Modifier.size(18.dp).clickable { onMaskPhase2() })
-            Text("fx", color = Color(0xFF777777), fontSize = 13.sp, fontStyle = FontStyle.Italic,
-                modifier = Modifier.clickable { onMaskPhase2() })
-            Box(Modifier.size(18.dp).border(1.dp, Color(0xFF777777)).clickable { onMaskPhase2() },
+            Icon(Icons.Filled.Link, "Link layer", tint = if (sel?.linked == true) PsBlue else PsText,
+                modifier = Modifier.size(18.dp).clickable { sel?.let { onLinkToggle(it) } })
+            Text("fx", color = if (sel?.effects?.anyOn() == true) PsBlue else PsText,
+                fontSize = 13.sp, fontStyle = FontStyle.Italic,
+                modifier = Modifier.clickable { onFxButton() })
+            Box(Modifier.size(18.dp).border(1.dp, PsText).clickable { onMaskButton() },
                 contentAlignment = Alignment.Center) {
-                Box(Modifier.size(8.dp).background(Color(0xFF777777), CircleShape))
+                Box(Modifier.size(8.dp).background(PsText, CircleShape))
             }
+            Text("◐", color = PsText, fontSize = 16.sp,
+                modifier = Modifier.clickable { onAddAdjustment() })
             Icon(Icons.Filled.Image, "Add image layer", tint = PsText,
                 modifier = Modifier.size(19.dp).clickable { onAddImage() })
             Icon(Icons.Filled.TextFields, "Add text layer", tint = PsText,
                 modifier = Modifier.size(19.dp).clickable { onAddText() })
-            Icon(Icons.Filled.Folder, "Group (Phase 2)", tint = Color(0xFF777777),
-                modifier = Modifier.size(18.dp).clickable { onMaskPhase2() })
+            Icon(Icons.Filled.Folder, "Group layers", tint = PsText,
+                modifier = Modifier.size(18.dp).clickable { onGroupButton() })
             Icon(Icons.Filled.Add, "New paint layer", tint = PsText,
                 modifier = Modifier.size(20.dp).clickable { onAddPaint() })
             Icon(Icons.Filled.Delete, "Delete layer", tint = PsText,
                 modifier = Modifier.size(18.dp).clickable { onDelete() })
         }
-        // Reorder / duplicate row
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -394,10 +617,11 @@ fun LayersPanel(
             PsChip("Duplicate") { onDuplicate() }
             PsChip("▲ Up") { sel?.let { onMove(it, +1) } }
             PsChip("▼ Down") { sel?.let { onMove(it, -1) } }
-            Text("အမည်နှိပ်ရင် rename", color = PsMuted, fontSize = 9.sp)
+            Text("mask thumbnail နှိပ်ရင် mask ပြင်", color = PsMuted, fontSize = 9.sp)
         }
     }
 }
+
 
 // ---------------------------------------------------------------------------
 // Adjustments panel: histogram + curves + sliders + film presets
@@ -625,6 +849,128 @@ fun PropertiesPanel(
             }
         }
         Spacer(Modifier.height(14.dp))
+        Text("Transform (numeric)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        var posX by remember(sel.id, sel.offsetX) { mutableStateOf(sel.offsetX.roundToInt().toString()) }
+        var posY by remember(sel.id, sel.offsetY) { mutableStateOf(sel.offsetY.roundToInt().toString()) }
+        var rot by remember(sel.id, sel.rotation) { mutableStateOf(sel.rotation.roundToInt().toString()) }
+        var scl by remember(sel.id, sel.scaleX) { mutableStateOf((sel.scaleX * 100).roundToInt().toString()) }
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(posX, { posX = it.filter { c -> c.isDigit() || c == '-' } },
+                label = { Text("X px", fontSize = 9.sp) }, singleLine = true,
+                modifier = Modifier.weight(1f))
+            OutlinedTextField(posY, { posY = it.filter { c -> c.isDigit() || c == '-' } },
+                label = { Text("Y px", fontSize = 9.sp) }, singleLine = true,
+                modifier = Modifier.weight(1f))
+            OutlinedTextField(rot, { rot = it.filter { c -> c.isDigit() || c == '-' } },
+                label = { Text("Rotate °", fontSize = 9.sp) }, singleLine = true,
+                modifier = Modifier.weight(1f))
+            OutlinedTextField(scl, { scl = it.filter { c -> c.isDigit() } },
+                label = { Text("Scale %", fontSize = 9.sp) }, singleLine = true,
+                modifier = Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            PsChip("Apply Transform", active = true) {
+                onBeforeChange()
+                posX.toFloatOrNull()?.let { sel.offsetX = it }
+                posY.toFloatOrNull()?.let { sel.offsetY = it }
+                rot.toFloatOrNull()?.let { sel.rotation = it }
+                scl.toFloatOrNull()?.let {
+                    val v = (it / 100f).coerceIn(0.05f, 8f)
+                    sel.scaleX = v; sel.scaleY = v
+                }
+                onChanged()
+            }
+            PsChip("Reset") {
+                onBeforeChange()
+                sel.rotation = 0f; sel.scaleX = 1f; sel.scaleY = 1f
+                onChanged()
+            }
+        }
+        val bnd = sel.bounds(doc.width, doc.height)
+        Text("Size: ${bnd.width().roundToInt()} × ${bnd.height().roundToInt()} px · " +
+            "Rotation ${sel.rotation.roundToInt()}° · Scale ${(sel.scaleX * 100).roundToInt()}%",
+            color = PsMuted, fontSize = 10.sp)
+
+        Spacer(Modifier.height(14.dp))
+        Text("Perspective (corner inset px)", color = Color.White, fontSize = 11.sp,
+            fontWeight = FontWeight.Bold)
+        var persp by remember(sel.id) { mutableFloatStateOf(60f) }
+        PsSliderRow("Corners", persp, 0f..400f, "${persp.roundToInt()}") { persp = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            PsChip("Apply Perspective", active = true) {
+                val bmp = sel.bitmap
+                if (bmp != null && !sel.locked) {
+                    onBeforeChange()
+                    sel.bitmap = perspectiveBitmap(bmp, persp, persp, persp, persp)
+                    onChanged()
+                }
+            }
+            PsChip("Trapezoid") {
+                val bmp = sel.bitmap
+                if (bmp != null && !sel.locked) {
+                    onBeforeChange()
+                    sel.bitmap = perspectiveBitmap(bmp, persp, persp, 0f, 0f)
+                    onChanged()
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("Canvas / Image", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        var showResize by remember { mutableStateOf(0) } // 1=image, 2=canvas
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            PsChip("Rotate 90°") { onBeforeChange(); transformCanvas(doc, "rotate90"); onChanged() }
+            PsChip("Flip H") { onBeforeChange(); transformCanvas(doc, "flipH"); onChanged() }
+            PsChip("Flip V") { onBeforeChange(); transformCanvas(doc, "flipV"); onChanged() }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            PsChip("Image Size…") { showResize = 1 }
+            PsChip("Canvas Size…") { showResize = 2 }
+        }
+        if (showResize != 0) {
+            var rw by remember(doc.width) { mutableStateOf(doc.width.toString()) }
+            var rh by remember(doc.height) { mutableStateOf(doc.height.toString()) }
+            AlertDialog(
+                onDismissRequest = { showResize = 0 },
+                containerColor = PsPanel,
+                title = { Text(if (showResize == 1) "Image Size" else "Canvas Size",
+                    color = Color.White, fontSize = 15.sp) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(rw, { rw = it.filter { c -> c.isDigit() } },
+                                label = { Text("Width px") }, singleLine = true,
+                                modifier = Modifier.weight(1f))
+                            OutlinedTextField(rh, { rh = it.filter { c -> c.isDigit() } },
+                                label = { Text("Height px") }, singleLine = true,
+                                modifier = Modifier.weight(1f))
+                        }
+                        Text(if (showResize == 1) "Layer အားလုံး အချိုးကျ ပြောင်းပါမယ်"
+                             else "Canvas အရွယ်ပဲ ပြောင်းပါမယ် (layer အရွယ် မပြောင်း)",
+                            color = PsMuted, fontSize = 10.sp)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onBeforeChange()
+                        resizeDocument(doc, rw.toIntOrNull() ?: doc.width,
+                            rh.toIntOrNull() ?: doc.height, scaleContent = showResize == 1)
+                        showResize = 0
+                        onChanged()
+                    }) { Text("Apply", color = PsBlue, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showResize = 0 }) { Text("Cancel", color = PsMuted) }
+                }
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
         Text("Workspace", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         SettingSwitch("Rulers", settings.rulers) {
             onSettingsChange(settings.copy(rulers = it))
@@ -795,6 +1141,159 @@ fun ExportDialog(
                             }
                         }
                     }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("Batch Export", color = Color.White, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    PsChip("PNG + JPG") {
+                        scope.launch {
+                            val names = withContext(Dispatchers.IO) {
+                                listOfNotNull(
+                                    exportToGallery(context, composite, doc.name, true, 100),
+                                    exportToGallery(context, composite, doc.name, false, quality.roundToInt())
+                                )
+                            }
+                            Toast.makeText(context,
+                                if (names.size == 2) "PNG + JPG သိမ်းပြီးပါပြီ" else "Batch export မအောင်မြင်ပါ",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    PsChip("Poster+Thumb+Square") {
+                        scope.launch {
+                            val sizes = listOf(1920 to 1080, 1280 to 720, 1080 to 1080)
+                            var ok = 0
+                            withContext(Dispatchers.IO) {
+                                for ((tw, th) in sizes) {
+                                    val scaled = Bitmap.createScaledBitmap(composite, tw, th, true)
+                                    if (exportToGallery(context, scaled,
+                                            doc.name + "-${tw}x$th", png, quality.roundToInt()) != null) ok++
+                                    scaled.recycle()
+                                }
+                            }
+                            Toast.makeText(context, "Batch: $ok / 3 ပုံ သိမ်းပြီးပါပြီ",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PsButton("Export PSD") {
+                        scope.launch {
+                            val path = withContext(Dispatchers.IO) {
+                                saveProject(context, doc)
+                                exportPsd(context, doc)
+                            }
+                            Toast.makeText(context,
+                                if (path != null) "PSD သိမ်းပြီးပါပြီ: $path"
+                                else "PSD export မအောင်မြင်ပါ",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    Text("Layer ပါ PSD (အခြေခံ)", color = PsMuted, fontSize = 10.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = PsBlue) }
+        }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Layer Effects (fx) dialog
+// ---------------------------------------------------------------------------
+
+@Composable
+fun FxDialog(layer: Layer, onDismiss: () -> Unit, onBeforeApply: () -> Unit, onApply: () -> Unit) {
+    val fx = layer.effects
+    var shadow by remember(layer.id) { mutableStateOf(fx.shadow) }
+    var shadowSize by remember(layer.id) { mutableFloatStateOf(fx.shadowSize) }
+    var shadowOpacity by remember(layer.id) { mutableFloatStateOf(fx.shadowOpacity.toFloat()) }
+    var stroke by remember(layer.id) { mutableStateOf(fx.stroke) }
+    var strokeSize by remember(layer.id) { mutableFloatStateOf(fx.strokeSize) }
+    var strokeColor by remember(layer.id) { mutableStateOf(Color(fx.strokeColor)) }
+    var glow by remember(layer.id) { mutableStateOf(fx.glow) }
+    var glowSize by remember(layer.id) { mutableFloatStateOf(fx.glowSize) }
+    var glowOpacity by remember(layer.id) { mutableFloatStateOf(fx.glowOpacity.toFloat()) }
+    var glowColor by remember(layer.id) { mutableStateOf(Color(fx.glowColor)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PsPanel,
+        title = { Text("Layer Effects — ${layer.name}", color = Color.White, fontSize = 14.sp) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SettingSwitch("Drop Shadow", shadow) { shadow = it }
+                if (shadow) {
+                    PsSliderRow("Size", shadowSize, 1f..80f, "${shadowSize.roundToInt()} px") { shadowSize = it }
+                    PsSliderRow("Opacity", shadowOpacity, 0f..100f, "${shadowOpacity.roundToInt()}%") { shadowOpacity = it }
+                }
+                SettingSwitch("Stroke", stroke) { stroke = it }
+                if (stroke) {
+                    PsSliderRow("Size", strokeSize, 1f..40f, "${strokeSize.roundToInt()} px") { strokeSize = it }
+                    ColorSwatches(strokeColor) { strokeColor = it }
+                }
+                SettingSwitch("Outer Glow", glow) { glow = it }
+                if (glow) {
+                    PsSliderRow("Size", glowSize, 1f..100f, "${glowSize.roundToInt()} px") { glowSize = it }
+                    PsSliderRow("Opacity", glowOpacity, 0f..100f, "${glowOpacity.roundToInt()}%") { glowOpacity = it }
+                    ColorSwatches(glowColor) { glowColor = it }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onBeforeApply()
+                fx.shadow = shadow; fx.shadowSize = shadowSize
+                fx.shadowOpacity = shadowOpacity.roundToInt()
+                fx.stroke = stroke; fx.strokeSize = strokeSize
+                fx.strokeColor = strokeColor.toArgb()
+                fx.glow = glow; fx.glowSize = glowSize
+                fx.glowOpacity = glowOpacity.roundToInt()
+                fx.glowColor = glowColor.toArgb()
+                onApply()
+            }) { Text("Apply", color = PsBlue, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = PsMuted) }
+        }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Layer Mask dialog
+// ---------------------------------------------------------------------------
+
+@Composable
+fun MaskDialog(
+    layer: Layer, maskEdit: Boolean,
+    onDismiss: () -> Unit,
+    onAdd: () -> Unit, onDelete: () -> Unit, onApplyMask: () -> Unit,
+    onToggleEnabled: () -> Unit, onToggleEdit: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PsPanel,
+        title = { Text("Layer Mask — ${layer.name}", color = Color.White, fontSize = 14.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (layer.mask == null)
+                        "Mask မရှိသေးပါ။ Add လုပ်ရင် အဖြူ mask ပေါ်လာပြီး Brush နဲ့ အမည်း ဆေးရင် " +
+                            "အဲဒီနေရာ ဖျောက်သွားပါမယ် (မူရင်းပုံ မပျက်)။"
+                    else "Mask ရှိပါတယ်။ Brush tool နဲ့ ဆေးပါ — အမည်း = ဖျောက်၊ အဖြူ = ပြန်ပြ။",
+                    color = PsMuted, fontSize = 11.sp
+                )
+                if (layer.mask == null) {
+                    PsButton("Add Layer Mask", primary = true) { onAdd() }
+                } else {
+                    PsButton(if (maskEdit) "Mask Edit ပိတ်မယ်" else "Mask Edit ဖွင့်မယ် (Brush)") { onToggleEdit() }
+                    PsButton(if (layer.maskEnabled) "Mask Disable" else "Mask Enable") { onToggleEnabled() }
+                    PsButton("Apply Mask (အပြီးသတ်)") { onApplyMask() }
+                    PsButton("Delete Mask") { onDelete() }
                 }
             }
         },

@@ -56,3 +56,27 @@
 
 ဘယ် screen မှာ၊ ဘာနှိပ်လိုက်လို့ ဘာဖြစ်သွားတယ်ဆိုတာ screenshot နဲ့တကွ
 ပြောပြပေးပါ Yan။ Phase 2 မစခင် Phase 1 ကို အရင် တည်ငြိမ်အောင် ပြင်ပါမယ်။
+
+## Phase 2 စမ်းရန်
+- [ ] Layer Mask ထည့် → Brush အမည်း ဆေးရင် ဖျောက်၊ အဖြူ ဆေးရင် ပြန်ပြ
+- [ ] Lasso ဆွဲရွေး / Magic Wand နှိပ် / Quick Select ဆွဲ → Fill/Delete/Copy to Layer
+- [ ] Feather / Invert / Select All / None အလုပ်လုပ်လား
+- [ ] Clone Stamp: Set Source → ဆွဲကြည့်; Healing mode ပြောင်းကြည့်
+- [ ] Transform rotate/scale/flip, Properties numeric X/Y/rotation/scale
+- [ ] Warp bulge/twist Apply, Liquify ဆွဲ push, Perspective Apply (Properties)
+- [ ] Adjustment layer ထည့် → slider ဆွဲရင် အောက်က ပုံအားလုံး ပြောင်းလား
+- [ ] fx: shadow/stroke/glow ဖွင့်၊ size/opacity/colour ချိန်
+- [ ] Shape tool ဆွဲထည့် (rect/ellipse/star/line)
+- [ ] Group လုပ်၊ collapse/expand၊ group eye ပိတ်၊ Link လုပ်ပြီး Move
+- [ ] Channels tab R/G/B preview, Paths save/load
+- [ ] History panel အဆင့်နှိပ် jump, Batch Export (PNG+JPG / 3 sizes)
+
+## Phase 3 စမ်းရန်
+- [ ] Background Remover: နောက်ခံရိုးရှင်းတဲ့ပုံ နောက်ခံနှိပ် → transparent ဖြစ်
+- [ ] Erase Edge / Restore brush နဲ့ အစွန်းပြင်
+- [ ] Templates ၅ မျိုး ဖွင့်၊ စာသား/layer ပြင်
+- [ ] Export PSD → Downloads/ShwePhotoPro မှာ .psd ပေါ်
+- [ ] အဲဒီ PSD ကို Home > Open PSD နဲ့ ပြန်ဖွင့် → layer တွေ ပြန်ပေါ်
+- [ ] DNG/RAW file ဖွင့်ကြည့် (ဖုန်းထောက်ပံ့မှ)
+- [ ] S Pen ရှိရင် ဖိအားအလိုက် brush ပြောင်းလား
+- [ ] Project save → Home ပြန် → Recent က ပြန်ဖွင့် (mask/fx/group ပါ ကျန်)
