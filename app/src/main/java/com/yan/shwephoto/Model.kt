@@ -97,6 +97,9 @@ data class Adjustments(
 ) {
     fun copyAll() = copy()
 
+    fun isIdentity() = exposure == 0f && contrast == 0f && saturation == 0f &&
+        temperature == 0f && highlights == 0f && shadows == 0f
+
     fun toColorMatrix(): ColorMatrix {
         // Brightness from exposure + shadows/highlights approximation.
         val bright = exposure * 1.2f + shadows * 0.45f + highlights * 0.35f
@@ -240,10 +243,16 @@ class Document(
         layer.groupId?.let { gid -> layers.firstOrNull { it.id == gid && it.type == LayerType.GROUP } }
 
     /** Flatten visible layers honouring order, opacity, fill, blend, adjustments,
-     *  masks, effects, transforms, groups and adjustment layers. */
-    fun composite(): Bitmap {
-        val out = Bitmap.createBitmap(max(1, width), max(1, height), Bitmap.Config.ARGB_8888)
+     *  masks, effects, transforms, groups and adjustment layers.
+     *  [scale] < 1 renders a display-resolution preview (much cheaper while
+     *  editing); scale = 1 is the full-resolution export composite. */
+    fun composite(scale: Float = 1f): Bitmap {
+        val s = scale.coerceIn(0.05f, 1f)
+        val outW = max(1, (width * s).roundToInt())
+        val outH = max(1, (height * s).roundToInt())
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
+        canvas.scale(s, s)
         for (layer in layers) {
             if (!layer.visible) continue
             if (layer.type == LayerType.GROUP) continue
@@ -254,34 +263,39 @@ class Document(
             if (alpha == 0) continue
 
             if (layer.type == LayerType.ADJUSTMENT) {
+                if (layer.adj.isIdentity()) continue
                 // Re-draw everything below through this layer's colour matrix.
                 val below = out.copy(Bitmap.Config.ARGB_8888, false)
                 val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
                     this.alpha = alpha
                     colorFilter = ColorMatrixColorFilter(layer.adj.toColorMatrix())
-                    if (layer.maskEnabled) layer.mask?.let { m ->
-                        // Masked adjustment: erase where mask is black via temp.
-                        val masked = below.copy(Bitmap.Config.ARGB_8888, true)
-                        val mc = Canvas(masked)
-                        val mp = Paint().apply {
-                            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                        }
-                        mc.drawBitmap(m, layer.offsetX, layer.offsetY, mp)
-                        canvas.drawBitmap(masked, 0f, 0f, this)
-                        masked.recycle(); below.recycle()
-                        return@apply
+                }
+                // [below] is already preview-sized: draw it unscaled.
+                canvas.save()
+                canvas.scale(1f / s, 1f / s)
+                if (layer.maskEnabled && layer.mask != null) {
+                    val masked = below.copy(Bitmap.Config.ARGB_8888, true)
+                    val mc = Canvas(masked)
+                    mc.scale(s, s)
+                    val mp = Paint().apply {
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
                     }
-                }
-                if (!(layer.maskEnabled && layer.mask != null)) {
+                    mc.drawBitmap(layer.mask!!, layer.offsetX, layer.offsetY, mp)
+                    canvas.drawBitmap(masked, 0f, 0f, p)
+                    masked.recycle()
+                } else {
                     canvas.drawBitmap(below, 0f, 0f, p)
-                    below.recycle()
                 }
+                canvas.restore()
+                below.recycle()
                 continue
             }
 
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 this.alpha = alpha
-                colorFilter = ColorMatrixColorFilter(layer.adj.toColorMatrix())
+                if (!layer.adj.isIdentity()) {
+                    colorFilter = ColorMatrixColorFilter(layer.adj.toColorMatrix())
+                }
                 if (layer.blend == Blend.SOFT_LIGHT && Build.VERSION.SDK_INT >= 29) {
                     blendMode = BlendMode.SOFT_LIGHT
                 } else {
@@ -289,13 +303,13 @@ class Document(
                 }
             }
             val needsTemp = (layer.maskEnabled && layer.mask != null) || layer.effects.anyOn() ||
-                layer.rotation != 0f || layer.scaleX != 1f || layer.scaleY != 1f ||
-                layer.type == LayerType.SHAPE
+                layer.rotation != 0f || layer.scaleX != 1f || layer.scaleY != 1f
             if (!needsTemp) {
                 drawLayerContent(canvas, layer, paint, alpha)
             } else {
-                val temp = Bitmap.createBitmap(max(1, width), max(1, height), Bitmap.Config.ARGB_8888)
+                val temp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
                 val tc = Canvas(temp)
+                tc.scale(s, s)
                 val b = layer.bounds(width, height)
                 tc.save()
                 tc.translate(b.centerX(), b.centerY())
@@ -310,12 +324,24 @@ class Document(
                     }
                     tc.drawBitmap(m, layer.offsetX, layer.offsetY, mp)
                 }
-                drawEffects(canvas, temp, layer)
+                // [temp] is preview-sized: effects + final draw happen unscaled,
+                // with effect sizes scaled to preview pixels.
+                canvas.save()
+                canvas.scale(1f / s, 1f / s)
+                drawEffects(canvas, temp, layer, s)
                 canvas.drawBitmap(temp, 0f, 0f, paint)
+                canvas.restore()
                 temp.recycle()
             }
         }
         return out
+    }
+
+    /** Display-resolution preview composite (longest side <= [maxDim]). */
+    fun compositePreview(maxDim: Int = 1024): Bitmap {
+        val longest = max(width, height)
+        return if (longest <= maxDim) composite(1f)
+        else composite(maxDim.toFloat() / longest)
     }
 
     private fun drawLayerContent(canvas: Canvas, layer: Layer, paint: Paint, alpha: Int) {
@@ -339,7 +365,7 @@ class Document(
         }
     }
 
-    private fun drawEffects(canvas: Canvas, content: Bitmap, layer: Layer) {
+    private fun drawEffects(canvas: Canvas, content: Bitmap, layer: Layer, fxScale: Float = 1f) {
         val fx = layer.effects
         fun silhouette(color: Int, a: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             alpha = a
@@ -348,21 +374,21 @@ class Document(
         if (fx.glow) {
             val p = silhouette(fx.glowColor, (fx.glowOpacity * 2.55f).roundToInt().coerceIn(0, 255))
             p.maskFilter = android.graphics.BlurMaskFilter(
-                max(1f, fx.glowSize), android.graphics.BlurMaskFilter.Blur.NORMAL
+                max(1f, fx.glowSize * fxScale), android.graphics.BlurMaskFilter.Blur.NORMAL
             )
             canvas.drawBitmap(content, 0f, 0f, p)
         }
         if (fx.shadow) {
             val p = silhouette(fx.shadowColor, (fx.shadowOpacity * 2.55f).roundToInt().coerceIn(0, 255))
             p.maskFilter = android.graphics.BlurMaskFilter(
-                max(1f, fx.shadowSize * 0.6f), android.graphics.BlurMaskFilter.Blur.NORMAL
+                max(1f, fx.shadowSize * 0.6f * fxScale), android.graphics.BlurMaskFilter.Blur.NORMAL
             )
-            val off = fx.shadowSize * 0.55f
+            val off = fx.shadowSize * 0.55f * fxScale
             canvas.drawBitmap(content, off, off, p)
         }
         if (fx.stroke) {
             val p = silhouette(fx.strokeColor, 255)
-            val r = max(1f, fx.strokeSize)
+            val r = max(1f, fx.strokeSize * fxScale)
             var a = 0.0
             while (a < Math.PI * 2) {
                 canvas.drawBitmap(
@@ -426,7 +452,7 @@ class History(private val limit: Int = 25) {
     /** Call BEFORE mutating the document. */
     fun push(doc: Document, label: String = "Edit") {
         undoStack.addLast(label to doc.deepCopy())
-        val byteCap = 160L * 1024 * 1024
+        val byteCap = 96L * 1024 * 1024
         while (undoStack.size > 1 &&
             (undoStack.size > limit || undoStack.sumOf { docMemoryBytes(it.second) } > byteCap)
         ) undoStack.removeFirst()
@@ -556,7 +582,7 @@ fun documentFromPhoto(name: String, bmp: Bitmap): Document {
 
 /** Sampled RGB histogram (3 x 64 bins) from a bitmap. */
 fun histogram(bmp: Bitmap): Array<IntArray> {
-    val bins = Array(3) { IntArray(64) }
+    val bins = Array(3) { IntArray(128) }
     val stepX = max(1, bmp.width / 128)
     val stepY = max(1, bmp.height / 128)
     var y = 0
@@ -565,9 +591,9 @@ fun histogram(bmp: Bitmap): Array<IntArray> {
         while (x < bmp.width) {
             val p = bmp.getPixel(x, y)
             if (Color.alpha(p) > 8) {
-                bins[0][Color.red(p) / 4]++
-                bins[1][Color.green(p) / 4]++
-                bins[2][Color.blue(p) / 4]++
+                bins[0][Color.red(p) / 2]++
+                bins[1][Color.green(p) / 2]++
+                bins[2][Color.blue(p) / 2]++
             }
             x += stepX
         }
@@ -615,7 +641,7 @@ fun curveLut(x1: Float, y1: Float, x2: Float, y2: Float): IntArray {
 // Project save / load (app-private storage: JSON + layer PNGs)
 // ---------------------------------------------------------------------------
 
-data class ProjectMeta(val id: String, val name: String, val width: Int, val height: Int, val modified: Long)
+data class ProjectMeta(val id: String, val name: String, val width: Int, val height: Int, val modified: Long, val thumbPath: String? = null)
 
 fun projectsDir(context: Context): File = File(context.filesDir, "projects").apply { mkdirs() }
 
@@ -671,7 +697,20 @@ fun saveProject(context: Context, doc: Document): Boolean {
             }
             put("paths", pathsJson)
         }
-        File(dir, "project.json").writeText(root.toString())
+        // Recent-files thumbnail (small preview composite, written on IO thread).
+        try {
+            val thumb = doc.compositePreview(240)
+            FileOutputStream(File(dir, "thumb.png")).use {
+                thumb.compress(Bitmap.CompressFormat.PNG, 90, it)
+            }
+            thumb.recycle()
+        } catch (_: Exception) { /* thumbnail is optional */ }
+        val tmp = File(dir, "project.json.tmp")
+        tmp.writeText(root.toString())
+        if (!tmp.renameTo(File(dir, "project.json"))) {
+            File(dir, "project.json").writeText(root.toString())
+            tmp.delete()
+        }
         true
     } catch (_: Exception) {
         false
@@ -689,7 +728,8 @@ fun listProjects(context: Context): List<ProjectMeta> {
                 result.add(
                     ProjectMeta(
                         o.optString("id", sub.name), o.optString("name", "Untitled"),
-                        o.optInt("width"), o.optInt("height"), o.optLong("modified", f.lastModified())
+                        o.optInt("width"), o.optInt("height"), o.optLong("modified", f.lastModified()),
+                        File(sub, "thumb.png").takeIf { it.exists() }?.absolutePath
                     )
                 )
             }

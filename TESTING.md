@@ -80,3 +80,22 @@
 - [ ] DNG/RAW file ဖွင့်ကြည့် (ဖုန်းထောက်ပံ့မှ)
 - [ ] S Pen ရှိရင် ဖိအားအလိုက် brush ပြောင်းလား
 - [ ] Project save → Home ပြန် → Recent က ပြန်ဖွင့် (mask/fx/group ပါ ကျန်)
+
+## v0.3.0 ပြန်စမ်းရန် (Yan video bug များ)
+- [ ] Top bar က status bar (နာရီ/battery) နဲ့ မထပ်တော့ဘူးလား၊ "Movie Poster" ခေါင်းစဉ် အပြည့်ပေါ်လား
+- [ ] Zoom/pan လုပ်ရင် ပုံက ဘယ် tool bar / ညာ dock ပေါ် မကျော်တော့ဘူးလား
+- [ ] Options bar ညာဘက် "Opacity" မပြတ်ဘဲ scroll လုပ်လို့ ရလား၊ › မြှား ပေါ်လား
+- [ ] Slider တွေ သေးသေးသွယ်သွယ် professional ပုံစံ ဖြစ်လား (Brush/Opacity/Adjustments)
+- [ ] Status bar စာသား မထပ်ဘူးလား၊ Fit / 100% နှိပ်လို့ ရလား
+- [ ] Layer list scroll လုပ်ရင် စာသား ghost/overlap မဖြစ်တော့ဘူးလား
+- [ ] Layer နှိပ်/scroll လုပ်ရုံနဲ့ Rename dialog မပွင့်တော့ဘူးလား (Rename ခလုတ်နဲ့ပဲ ပွင့်ရမယ်)
+- [ ] Histogram သေးသေးစိပ်စိပ် မှန်မှန် ပေါ်လား၊ centre guide line default မပေါ်ဘူးလား
+- [ ] Move tool ဆွဲရင် zoom မပြောင်းဘဲ layer ချောချော ရွှေ့လား၊ အလယ်ရောက်ရင် snap guide ပေါ်လား
+- [ ] Brush ဆွဲရင် smooth ဖြစ်လား၊ cursor ring ပေါ်လား၊ lag နည်းသွားလား
+- [ ] Pinch zoom/pan ချောလား၊ လက်တစ်ချောင်း လွှတ်လိုက်ရင် ပုံ မခုန်ဘူးလား
+- [ ] Bottom panel drag handle ဆွဲပြီး collapse/half/full လုပ်လို့ ရလား၊ canvas ကြီးလာလား
+- [ ] Tool bar အောက်ခြေ FG/BG အရောင် swatch ပေါ်လား၊ နှိပ်ရင် Colour Picker ပွင့်လား၊ swap ရလား
+- [ ] Selection လုပ်ထားရင် "Selection active" chip + Deselect ပေါ်လား
+- [ ] Export dialog layout မခုန်ဘူးလား၊ မြန်မာစာ မပြတ်ဘူးလား
+- [ ] Home Recent Files မှာ project thumbnail အစစ် ပေါ်လား
+- [ ] Warp / Background Remover လုပ်ရင် busy indicator ပေါ်ပြီး app မထစ်ဘူးလား

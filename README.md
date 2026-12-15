@@ -88,3 +88,50 @@ SDK packages with `sdkmanager` directly and Gradle 8.9 via
 `gradle/actions/setup-gradle` (same proven pattern as GlowMe).
 
 Local: `./gradlew assembleDebug` (needs Android SDK 35 + network for AGP).
+
+## v0.3.0 — UI upgrade, smoothness, bug fixes (from Yan's phone video)
+
+- Status-bar insets fixed on Home/Editor/Settings/Roadmap (top bar no longer
+  drawn under the clock/battery); document title ellipsizes; undo/redo are
+  40dp targets with clear enabled/disabled states.
+- Canvas stage strictly clipped — artwork can never paint over the tool bar
+  or right dock when zoomed/panned.
+- One shared Photoshop-style thin slider (3dp track, subtle blue fill, small
+  thumb, numeric field) everywhere: brush, opacity/fill, adjustments, fx,
+  text size, colour picker, export quality.
+- Options bar: clean horizontal scroll with fade + chevron affordance,
+  compact fields, label always matches the active selection tool.
+- Status bar: single line, no overlap; tap zoom % / Fit / 100% controls.
+- Layers panel: LazyColumn with stable keys, fixed 50dp opaque rows (no
+  ghost/overlap scrolling), checkerboard thumbnails, footer reworked into
+  evenly spaced 40dp icon buttons + Duplicate/Up/Down/Rename row. Rename is
+  explicit only — tapping/scrolling a layer name never opens the dialog.
+- Bottom panel drag handle: collapsed / half / full snap heights; canvas
+  auto-fits the remaining space.
+- Histogram redrawn: fine 128-bin, log scale, muted colours, debounced.
+  Guides default OFF (toggle in options), grid subtle, rulers tidy.
+- Gesture arbitration: one finger = active tool, two fingers = pinch
+  zoom/pan only, remaining finger ignored until all lift (no zoom drift
+  while moving a layer); snap-to-centre guides flash on alignment.
+- Performance: display-resolution preview composite (≤1024px) while editing,
+  full resolution only on export/PSD/share; brush/eraser/mask paint into a
+  stroke overlay committed on release (no full recomposite per move) with
+  interpolated + historical points and a brush cursor ring; move/clone/
+  liquify preview throttled; selection bounds/empty cached; checkerboard via
+  cached tile shader; layer thumbnails downscaled; histogram debounced;
+  autosave debounced longer and paused during strokes; warp / background
+  remover / magic wand / feather / selection fill-delete-copy / crop /
+  curves run on background dispatchers with a busy indicator.
+- Selection status chip with Deselect; mask-edit chip with Done;
+  snackbar-style in-app messages instead of overlapping toasts.
+- Foreground/background overlapping swatches + swap at the bottom of the
+  tool bar; shared Colour Picker dialog (HSV sliders, hex, preview,
+  swatches, recent) for brush/FG/BG, text and fx colours. Gradient can go
+  FG → BG colour. Text tool: tap existing text layer to edit, font-size
+  slider in options bar. Placed images fit inside the canvas, centred.
+- Export dialog: fixed layout (quality row space reserved, no jump),
+  Burmese line-height, full-resolution composite rendered on IO.
+- Home: real recent-file thumbnails (saved with the project), aspect-true
+  preset thumbnails, 56dp rows, ellipsis everywhere.
+- Honest limits unchanged: background remover is colour-based (not AI),
+  healing is a blend approximation, PSD is basic layered PSD.

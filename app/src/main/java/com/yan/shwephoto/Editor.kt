@@ -10,13 +10,13 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CropSquare
@@ -71,8 +74,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,13 +86,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode as ComposeBlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint as ComposePaint
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -101,6 +108,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -132,7 +141,7 @@ val PsSelected = Color(0xFF37506E)
 
 data class AppSettings(
     var rulers: Boolean = true,
-    var guides: Boolean = true,
+    var guides: Boolean = false,
     var grid: Boolean = false,
     var exportPng: Boolean = true,
     var exportQuality: Int = 92
@@ -187,6 +196,24 @@ fun EditorScreen(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
     var fgColor by remember { mutableStateOf(Color.White) }
+    var bgColor by remember { mutableStateOf(Color.Black) }
+    var pickerTarget by remember { mutableIntStateOf(0) } // 1=FG, 2=BG
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var panelHeightDp by remember { mutableFloatStateOf(292f) }
+    var brushCursor by remember { mutableStateOf<Offset?>(null) }
+    var snapGuideX by remember { mutableStateOf(false) }
+    var snapGuideY by remember { mutableStateOf(false) }
+    var strokeActive by remember { mutableStateOf(false) }
+    // Active-stroke overlay: brush paints here (no full recomposite per move),
+    // committed into the target layer/mask on stroke end.
+    var overlayBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var overlayVersion by remember { mutableIntStateOf(0) }
+    var overlayAlpha by remember { mutableFloatStateOf(1f) }
+    var overlayErase by remember { mutableStateOf(false) }
+    var overlayTarget by remember { mutableStateOf<Layer?>(null) }
+    var overlayIsMask by remember { mutableStateOf(false) }
+    val lastPreviewBump = remember { longArrayOf(0L) }
     var brushSize by remember { mutableFloatStateOf(45f) }
     var brushHardness by remember { mutableFloatStateOf(80f) }
     var brushOpacity by remember { mutableFloatStateOf(100f) }
@@ -232,35 +259,74 @@ fun EditorScreen(
         fgColor = c
         recentColors = (listOf(c) + recentColors.filter { it != c }).take(8)
     }
+    fun setBg(c: Color) {
+        bgColor = c
+        recentColors = (listOf(c) + recentColors.filter { it != c }).take(8)
+    }
     fun bump() { version++ }
-    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    /** Recomposite at most every [minIntervalMs] during a drag; caller bumps
+     *  once more on gesture end so the final frame is always exact. */
+    fun bumpThrottled(minIntervalMs: Long = 24L) {
+        val now = System.currentTimeMillis()
+        if (now - lastPreviewBump[0] >= minIntervalMs) {
+            lastPreviewBump[0] = now
+            version++
+        }
+    }
+    /** In-app snackbar-style message (short, above the panel) instead of Toast. */
+    fun toast(msg: String) { message = msg }
 
     fun applyFeatherToSelection() {
         val m = selMask
-        if (m != null && featherAmt > 0f) {
-            m.feather(featherAmt.roundToInt())
-            selVersion++
-            toast("Feather ${featherAmt.roundToInt()} px အသုံးချပြီးပါပြီ")
+        if (m != null && featherAmt > 0f && busy == null) {
+            val amount = featherAmt.roundToInt()
+            busy = "Feather…"
+            scope.launch {
+                withContext(Dispatchers.Default) { m.feather(amount) }
+                selVersion++
+                busy = null
+                toast("Feather $amount px အသုံးချပြီးပါပြီ")
+            }
         }
     }
 
+    // Display-resolution preview composite; full resolution is rendered only
+    // on export / PSD / share.
     val composite = remember(version, doc.id, doc.width, doc.height) {
-        try { doc.composite() } catch (_: OutOfMemoryError) {
+        try { doc.compositePreview(1024) } catch (_: OutOfMemoryError) {
             Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        }
+    }
+    LaunchedEffect(message) {
+        if (message != null) {
+            delay(2300)
+            message = null
         }
     }
     val displayBitmap = remember(composite, channelView) {
         if (channelView == 0) composite else channelPreview(composite, channelView)
     }
+    val checkerTile = remember {
+        Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888).apply {
+            val c = AndroidCanvas(this)
+            val paint = AndroidPaint()
+            paint.color = AndroidColor.rgb(58, 58, 58)
+            c.drawRect(0f, 0f, 20f, 20f, paint)
+            paint.color = AndroidColor.rgb(42, 42, 42)
+            c.drawRect(0f, 0f, 10f, 10f, paint)
+            c.drawRect(10f, 10f, 20f, 20f, paint)
+        }
+    }
     val selectionEdges = remember(selVersion, selMask) {
-        selMask?.edgePoints(step = max(2, doc.width / 400)) ?: emptyList()
+        selMask?.edgePoints(step = max(4, doc.width / 260)) ?: emptyList()
     }
 
-    // Autosave draft (debounced, off main thread).
-    LaunchedEffect(version) {
-        if (version == 0) return@LaunchedEffect
-        delay(1800)
-        val snapshot = doc
+    // Autosave draft: long debounce, paused during strokes so it never janks
+    // painting; snapshot is copied first, file writing happens on IO.
+    LaunchedEffect(version, strokeActive) {
+        if (version == 0 || strokeActive) return@LaunchedEffect
+        delay(3500)
+        val snapshot = doc.deepCopy()
         withContext(Dispatchers.IO) { saveProject(context, snapshot) }
     }
 
@@ -274,8 +340,11 @@ fun EditorScreen(
                     toast("ပုံဖွင့်လို့ မရပါ")
                 } else {
                     history.push(doc, "Add image layer")
-                    // Scale to fit document width.
-                    val scale = min(1f, doc.width.toFloat() / bmp.width)
+                    // Fit the whole image inside the canvas, centred.
+                    val scale = min(
+                        1f,
+                        min(doc.width.toFloat() / bmp.width, doc.height.toFloat() / bmp.height)
+                    )
                     val placed = if (scale < 1f) Bitmap.createScaledBitmap(
                         bmp, max(1, (bmp.width * scale).roundToInt()),
                         max(1, (bmp.height * scale).roundToInt()), true
@@ -303,13 +372,59 @@ fun EditorScreen(
         return layer
     }
 
+    fun beginOverlay(target: Layer, isMask: Boolean, erase: Boolean, alpha: Float) {
+        var bmp = overlayBitmap
+        if (bmp == null || bmp.width != doc.width || bmp.height != doc.height) {
+            bmp = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+            overlayBitmap = bmp
+        } else {
+            bmp.eraseColor(0)
+        }
+        overlayTarget = target
+        overlayIsMask = isMask
+        overlayErase = erase
+        overlayAlpha = alpha.coerceIn(0f, 1f)
+        overlayVersion++
+    }
+
+    fun commitOverlay() {
+        val bmp = overlayBitmap
+        val target = overlayTarget
+        if (bmp != null && target != null) {
+            val dest = if (overlayIsMask) target.mask else target.bitmap
+            if (dest != null) {
+                val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG).apply {
+                    this.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    if (overlayErase) {
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                    }
+                }
+                AndroidCanvas(dest).drawBitmap(bmp, -target.offsetX, -target.offsetY, paint)
+            }
+            bmp.eraseColor(0)
+        }
+        overlayTarget = null
+        overlayVersion++
+    }
+
+    fun clearStaleSelection() {
+        val m = selMask
+        if (m != null && (m.width != doc.width || m.height != doc.height)) {
+            selMask = null; selection = null; selVersion++
+        }
+        if (overlayTarget != null) commitOverlay()
+    }
     fun doUndo() {
         val prev = history.undo(doc)
-        if (prev != null) { doc = prev; bump() } else toast("Undo လုပ်စရာ မရှိတော့ပါ")
+        if (prev != null) {
+            doc = prev; clearStaleSelection(); bgOriginal = null; bump()
+        } else toast("Undo လုပ်စရာ မရှိတော့ပါ")
     }
     fun doRedo() {
         val next = history.redo(doc)
-        if (next != null) { doc = next; bump() } else toast("Redo လုပ်စရာ မရှိတော့ပါ")
+        if (next != null) {
+            doc = next; clearStaleSelection(); bgOriginal = null; bump()
+        } else toast("Redo လုပ်စရာ မရှိတော့ပါ")
     }
 
     // --- coordinate transform -------------------------------------------------
@@ -332,18 +447,29 @@ fun EditorScreen(
         return Offset((p.x - o.x) / s, (p.y - o.y) / s)
     }
 
-    Column(Modifier.fillMaxSize().background(PsBg)) {
+    val density = LocalDensity.current.density
+    Column(
+        Modifier.fillMaxSize().background(PsPanel)
+            .statusBarsPadding().navigationBarsPadding().background(PsBg)
+    ) {
         // ---- Top bar --------------------------------------------------------
         Row(
-            Modifier.fillMaxWidth().background(PsPanel).padding(horizontal = 8.dp, vertical = 7.dp),
+            Modifier.fillMaxWidth().background(PsPanel)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.ArrowBack, "Back", tint = PsMuted,
-                modifier = Modifier.size(20.dp).clickable {
-                    scope.launch(Dispatchers.IO) { saveProject(context, doc) }
+            Box(
+                Modifier.size(40.dp).clickable {
+                    val snapshot = doc.deepCopy()
+                    scope.launch(Dispatchers.IO) { saveProject(context, snapshot) }
                     onBack()
-                })
-            Spacer(Modifier.width(8.dp))
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.ArrowBack, "Back", tint = PsMuted,
+                    modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(2.dp))
             Box(
                 Modifier.size(24.dp).clip(RoundedCornerShape(4.dp))
                     .background(Color(0xFF001E36)).border(1.dp, PsBlue, RoundedCornerShape(4.dp)),
@@ -351,27 +477,54 @@ fun EditorScreen(
             ) { Text("S", color = PsBlue, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text(doc.name, color = Color(0xFFEEEEEE), fontSize = 12.sp, maxLines = 1)
-                Text("${doc.width} × ${doc.height} · RGB/8", color = PsMuted, fontSize = 9.sp)
+                Text(doc.name, color = Color(0xFFEEEEEE), fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, softWrap = false)
+                Text("${doc.width} × ${doc.height} · RGB/8", color = PsMuted,
+                    fontSize = 10.sp, maxLines = 1, softWrap = false)
             }
-            Icon(Icons.AutoMirrored.Filled.Undo, "Undo",
-                tint = if (history.canUndo) PsText else Color(0xFF555555),
-                modifier = Modifier.size(20.dp).clickable { doUndo() })
-            Spacer(Modifier.width(10.dp))
-            Icon(Icons.AutoMirrored.Filled.Redo, "Redo",
-                tint = if (history.canRedo) PsText else Color(0xFF555555),
-                modifier = Modifier.size(20.dp).clickable { doRedo() })
-            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier.size(40.dp)
+                    .clickable(enabled = history.canUndo) { doUndo() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Undo, "Undo",
+                    tint = if (history.canUndo) PsText else Color(0xFF4D4D4D),
+                    modifier = Modifier.size(20.dp))
+            }
+            Box(
+                Modifier.size(40.dp)
+                    .clickable(enabled = history.canRedo) { doRedo() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Redo, "Redo",
+                    tint = if (history.canRedo) PsText else Color(0xFF4D4D4D),
+                    modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(4.dp))
             Box(
                 Modifier.clip(RoundedCornerShape(5.dp)).background(PsBlue)
-                    .clickable { showExportDialog = true }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) { Text("Export", color = Color(0xFF06121D), fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                    .clickable {
+                        if (doc.layers.none { it.visible && it.type != LayerType.GROUP }) {
+                            toast("Export လုပ်ဖို့ visible layer လိုပါတယ်")
+                        } else showExportDialog = true
+                    }
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+            ) { Text("Export", color = Color(0xFF06121D), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+            Spacer(Modifier.width(4.dp))
         }
 
         // ---- Options bar ----------------------------------------------------
         OptionsBar(
             tool = tool, fgColor = fgColor, onFgColor = { setFg(it) },
+            bgColor = bgColor, onOpenColorPicker = { pickerTarget = 1 },
+            textSize = doc.selected()?.takeIf { it.type == LayerType.TEXT }?.textSize ?: 96f,
+            hasTextLayer = doc.selected()?.type == LayerType.TEXT,
+            onTextSizeStart = { history.push(doc, "Text size") },
+            onTextSize = { v ->
+                doc.selected()?.takeIf { it.type == LayerType.TEXT }?.let {
+                    it.textSize = v; bumpThrottled(16)
+                }
+            },
             brushSize = brushSize, onBrushSize = { brushSize = it },
             brushHardness = brushHardness, onBrushHardness = { brushHardness = it },
             brushOpacity = brushOpacity, onBrushOpacity = { brushOpacity = it },
@@ -383,38 +536,56 @@ fun EditorScreen(
             selection = selMask?.bounds() ?: selection,
             onFillSelection = {
                 val sel = doc.selected(); val m = selMask
-                if (sel?.bitmap != null && m != null && !m.isEmpty() && !sel.locked) {
+                if (sel?.bitmap != null && m != null && !m.isEmpty() && !sel.locked && busy == null) {
                     history.push(doc, "Fill selection")
-                    selectionFill(sel, m, fgColor.toArgb(), delete = false)
-                    bump()
+                    val color = fgColor.toArgb()
+                    busy = "Fill…"
+                    scope.launch {
+                        withContext(Dispatchers.Default) {
+                            selectionFill(sel, m, color, delete = false)
+                        }
+                        busy = null; bump()
+                    }
                 } else toast("Selection + raster layer လိုပါတယ်")
             },
             onDeleteSelection = {
                 val sel = doc.selected(); val m = selMask
-                if (sel?.bitmap != null && m != null && !m.isEmpty() && !sel.locked) {
+                if (sel?.bitmap != null && m != null && !m.isEmpty() && !sel.locked && busy == null) {
                     history.push(doc, "Delete selection")
-                    selectionFill(sel, m, 0, delete = true)
-                    bump()
+                    busy = "Delete…"
+                    scope.launch {
+                        withContext(Dispatchers.Default) {
+                            selectionFill(sel, m, 0, delete = true)
+                        }
+                        busy = null; bump()
+                    }
                 } else toast("Selection + raster layer လိုပါတယ်")
             },
             cropRatio = cropRatio, onCropRatio = { cropRatio = it },
             hasCrop = cropRect != null,
             onApplyCrop = {
                 val r = cropRect
-                if (r != null && r.width() >= 16 && r.height() >= 16) {
-                    history.push(doc)
-                    applyCrop(doc, r)
-                    cropRect = null; selection = null; zoom = 1f; pan = Offset.Zero
-                    bump()
+                if (r != null && r.width() >= 16 && r.height() >= 16 && busy == null) {
+                    history.push(doc, "Crop")
+                    busy = "Crop…"
+                    scope.launch {
+                        withContext(Dispatchers.Default) { applyCrop(doc, r) }
+                        cropRect = null; selection = null; selMask = null; selVersion++
+                        zoom = 1f; pan = Offset.Zero
+                        busy = null; bump()
+                    }
                 } else toast("Crop ဧရိယာ အရင် ဆွဲရွေးပါ")
             },
             gradientToTransparent = gradientToTransparent,
             onGradientToTransparent = { gradientToTransparent = it },
             onApplyGradient = {
-                history.push(doc)
+                history.push(doc, "Gradient")
                 val layer = ensurePaintLayer()
                 if (layer?.bitmap != null) {
-                    applyGradient(layer, fgColor.toArgb(), gradientToTransparent)
+                    applyGradient(
+                        layer, fgColor.toArgb(),
+                        if (gradientToTransparent) null else bgColor.toArgb()
+                    )
                     bump()
                 }
             },
@@ -440,13 +611,19 @@ fun EditorScreen(
             onClearSelection = { selMask = null; selection = null; selVersion++ },
             onCopySelection = {
                 val sel = doc.selected(); val m = selMask
-                if (sel != null && m != null && !m.isEmpty()) {
-                    val newLayer = selectionToLayer(doc, sel, m)
-                    if (newLayer != null) {
-                        history.push(doc, "Copy selection to layer")
-                        doc.layers.add(newLayer); doc.selectedId = newLayer.id; bump()
-                        toast("Selection ကို layer အသစ် လုပ်ပြီးပါပြီ")
-                    } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
+                if (sel != null && m != null && !m.isEmpty() && busy == null) {
+                    busy = "Copy selection…"
+                    scope.launch {
+                        val newLayer = withContext(Dispatchers.Default) {
+                            selectionToLayer(doc, sel, m)
+                        }
+                        busy = null
+                        if (newLayer != null) {
+                            history.push(doc, "Copy selection to layer")
+                            doc.layers.add(newLayer); doc.selectedId = newLayer.id; bump()
+                            toast("Selection ကို layer အသစ် လုပ်ပြီးပါပြီ")
+                        } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
+                    }
                 } else toast("Selection အရင် လုပ်ပါ")
             },
             healing = healing, onHealing = { healing = it },
@@ -457,11 +634,18 @@ fun EditorScreen(
             warpTwist = warpTwist, onWarpTwist = { warpTwist = it },
             onApplyWarp = {
                 val sel = doc.selected()
-                if (sel?.bitmap != null && !sel.locked) {
+                if (sel?.bitmap != null && !sel.locked && busy == null) {
                     history.push(doc, "Warp")
-                    sel.bitmap = warpBitmap(sel.bitmap!!, warpBulge, warpTwist)
-                    bump()
-                    toast("Warp အသုံးချပြီးပါပြီ")
+                    val src = sel.bitmap!!
+                    val bulge = warpBulge; val twist = warpTwist
+                    busy = "Warp…"
+                    scope.launch {
+                        sel.bitmap = withContext(Dispatchers.Default) {
+                            warpBitmap(src, bulge, twist)
+                        }
+                        busy = null; bump()
+                        toast("Warp အသုံးချပြီးပါပြီ")
+                    }
                 } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
             },
             liquifySize = liquifySize, onLiquifySize = { liquifySize = it },
@@ -496,75 +680,147 @@ fun EditorScreen(
         )
 
         // ---- Workspace ------------------------------------------------------
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            // Left tool bar
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+        Row(Modifier.fillMaxSize()) {
+            // Left tool bar (opaque, canvas can never draw over it)
             Column(
-                Modifier.width(42.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
-                    .verticalScroll(rememberScrollState())
+                Modifier.width(46.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
             ) {
-                Tool.entries.forEach { t ->
-                    val active = tool == t
-                    Box(
-                        Modifier.fillMaxWidth().height(38.dp)
-                            .background(if (active) Color(0xFF454545) else Color.Transparent)
-                            .clickable { tool = t },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (active) Box(
-                            Modifier.align(Alignment.CenterStart).width(3.dp).fillMaxHeight()
-                                .background(PsBlue)
-                        )
-                        Icon(t.icon, t.label,
-                            tint = if (active) Color.White else Color(0xFFCFCFCF),
-                            modifier = Modifier.size(19.dp))
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                ) {
+                    Tool.entries.forEach { t ->
+                        val active = tool == t
+                        Box(
+                            Modifier.fillMaxWidth().height(42.dp)
+                                .background(if (active) Color(0xFF454545) else Color.Transparent)
+                                .clickable { tool = t },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (active) Box(
+                                Modifier.align(Alignment.CenterStart).width(3.dp).fillMaxHeight()
+                                    .background(PsBlue)
+                            )
+                            Icon(t.icon, t.label,
+                                tint = if (active) Color.White else Color(0xFFCFCFCF),
+                                modifier = Modifier.size(20.dp))
+                        }
                     }
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(PsLine))
+                // Foreground / background swatches (Photoshop style)
+                Box(
+                    Modifier.fillMaxWidth().height(58.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier.size(26.dp).offset(x = 7.dp, y = 7.dp)
+                            .clip(RoundedCornerShape(3.dp)).background(bgColor)
+                            .border(1.dp, Color(0xFF888888), RoundedCornerShape(3.dp))
+                            .clickable { pickerTarget = 2 }
+                    )
+                    Box(
+                        Modifier.size(26.dp).offset(x = (-7).dp, y = (-7).dp)
+                            .clip(RoundedCornerShape(3.dp)).background(fgColor)
+                            .border(1.dp, Color(0xFF888888), RoundedCornerShape(3.dp))
+                            .clickable { pickerTarget = 1 }
+                    )
+                    Icon(
+                        Icons.Filled.SwapHoriz, "Swap FG/BG", tint = PsMuted,
+                        modifier = Modifier.align(Alignment.TopEnd).size(16.dp)
+                            .clickable {
+                                val old = fgColor; fgColor = bgColor; bgColor = old
+                            }
+                    )
                 }
             }
 
-            // Canvas stage
+            // Canvas stage — strictly clipped to its bounds so artwork can
+            // never paint over the tool bar / dock when zoomed or panned.
             Box(
-                Modifier.weight(1f).fillMaxHeight().background(PsStage)
+                Modifier.weight(1f).fillMaxHeight().background(PsStage).clipToBounds()
                     .onSizeChanged { canvasSize = it }
             ) {
                 Canvas(
-                    Modifier.fillMaxSize().pointerInput(tool, doc.id) {
+                    Modifier.fillMaxSize().clipToBounds().pointerInput(tool, doc.id) {
                         awaitPointerEventScope {
                             while (true) {
-                                val down = awaitPointerEvent().changes
+                                val downEvent = awaitPointerEvent()
+                                val firstDown = downEvent.changes
                                     .firstOrNull { it.pressed } ?: continue
-                                val startPos = down.position
+                                // A gesture that starts with 2+ fingers is pinch-only.
+                                var pinching = downEvent.changes.count { it.pressed } >= 2
+                                val startPos = firstDown.position
                                 var lastPos = startPos
                                 var lastDoc = toDoc(startPos)
+                                val startDoc = lastDoc
                                 var moved = 0f
                                 var strokeStarted = false
-                                var pinchDist = 0f
-                                var pinching = false
                                 var strokeSnapshot: Bitmap? = null
                                 var compositeSnapshot: Bitmap? = null
+                                var lastSnapshotRefresh = 0L
+                                // Pinch state (captured when the 2nd finger lands)
+                                var pinchInitDist = 0f
+                                var pinchInitZoom = zoom
+                                var pinchInitPan = pan
+                                var pinchInitCentroid = Offset.Zero
+                                strokeActive = true
+                                if (tool == Tool.BRUSH || tool == Tool.ERASER ||
+                                    tool == Tool.CLONE || tool == Tool.WARP ||
+                                    tool == Tool.BGREMOVE
+                                ) brushCursor = startPos
+
+                                fun isTopVisible(layer: Layer): Boolean =
+                                    doc.layers.lastOrNull {
+                                        it.visible && it.type != LayerType.GROUP
+                                    }?.id == layer.id
 
                                 fun beginStrokeIfNeeded() {
-                                    if (!strokeStarted) {
-                                        when (tool) {
-                                            Tool.BRUSH -> history.push(doc, if (maskEdit) "Paint mask" else "Brush")
-                                            Tool.ERASER -> history.push(doc, "Eraser")
-                                            Tool.MOVE -> history.push(doc, "Move layer")
-                                            Tool.CLONE -> history.push(doc, if (healing) "Healing brush" else "Clone stamp")
-                                            Tool.WARP -> history.push(doc, "Liquify")
-                                            Tool.BGREMOVE -> history.push(doc, "Background refine")
-                                            else -> {}
+                                    if (strokeStarted) return
+                                    strokeStarted = true
+                                    when (tool) {
+                                        Tool.BRUSH -> history.push(doc, if (maskEdit) "Paint mask" else "Brush")
+                                        Tool.ERASER -> history.push(doc, "Eraser")
+                                        Tool.MOVE -> history.push(doc, "Move layer")
+                                        Tool.CLONE -> history.push(doc, if (healing) "Healing brush" else "Clone stamp")
+                                        Tool.WARP -> history.push(doc, "Liquify")
+                                        Tool.BGREMOVE -> history.push(doc, "Background refine")
+                                        else -> {}
+                                    }
+                                    val sel = doc.selected()
+                                    strokeSnapshot = sel?.bitmap
+                                        ?.copy(Bitmap.Config.ARGB_8888, true)
+                                    if (tool == Tool.LASSO && selectMode == SelectMode.QUICK) {
+                                        compositeSnapshot = doc.composite()
+                                        if (selMask == null || selMask!!.width != doc.width ||
+                                            selMask!!.height != doc.height
+                                        ) {
+                                            selMask = SelectionMask(doc.width, doc.height)
                                         }
-                                        val selBmp = doc.selected()?.bitmap
-                                        strokeSnapshot = selBmp?.copy(Bitmap.Config.ARGB_8888, true)
-                                        if (tool == Tool.LASSO && selectMode == SelectMode.QUICK) {
-                                            compositeSnapshot = doc.composite()
-                                            if (selMask == null || selMask!!.width != doc.width) {
-                                                selMask = SelectionMask(doc.width, doc.height)
+                                    }
+                                    if (tool == Tool.BGREMOVE && bgOriginal == null) {
+                                        bgOriginal = sel?.bitmap
+                                            ?.copy(Bitmap.Config.ARGB_8888, true)
+                                    }
+                                    // Brush/eraser/mask paint into the overlay when
+                                    // the target is the top layer: zero recomposite
+                                    // per move, commit on stroke end.
+                                    if (tool == Tool.BRUSH || tool == Tool.ERASER) {
+                                        if (maskEdit && sel?.mask != null) {
+                                            beginOverlay(
+                                                sel, isMask = true, erase = false,
+                                                alpha = brushOpacity / 100f
+                                            )
+                                        } else {
+                                            val layer = ensurePaintLayer()
+                                            if (layer != null && isTopVisible(layer)) {
+                                                beginOverlay(
+                                                    layer, isMask = false,
+                                                    erase = tool == Tool.ERASER,
+                                                    alpha = brushOpacity * brushFlow / 10000f
+                                                )
                                             }
                                         }
-                                        if (tool == Tool.BGREMOVE && bgOriginal == null) {
-                                            bgOriginal = selBmp?.copy(Bitmap.Config.ARGB_8888, true)
-                                        }
-                                        strokeStarted = true
                                     }
                                 }
 
@@ -574,21 +830,39 @@ fun EditorScreen(
                                     val pressed = event.changes.filter { it.pressed }
                                     if (pressed.isEmpty()) { up = true; break }
                                     if (pressed.size >= 2) {
-                                        // Pinch zoom + two-finger pan
-                                        val a = pressed[0].position; val b = pressed[1].position
+                                        // Two fingers: pinch zoom/pan ONLY. The tool
+                                        // never receives these moves.
+                                        val a = pressed[0].position
+                                        val b = pressed[1].position
                                         val dist = hypot(a.x - b.x, a.y - b.y)
-                                        if (pinching && pinchDist > 0f) {
-                                            zoom = (zoom * dist / pinchDist).coerceIn(0.1f, 8f)
+                                        val centroid = Offset(
+                                            (a.x + b.x) / 2f, (a.y + b.y) / 2f
+                                        )
+                                        if (!pinching || pinchInitDist == 0f) {
+                                            pinching = true
+                                            pinchInitDist = dist
+                                            pinchInitZoom = zoom
+                                            pinchInitPan = pan
+                                            pinchInitCentroid = centroid
+                                        } else if (pinchInitDist > 0f) {
+                                            zoom = (pinchInitZoom * dist / pinchInitDist)
+                                                .coerceIn(0.1f, 8f)
+                                            pan = pinchInitPan + (centroid - pinchInitCentroid)
                                         }
-                                        pinchDist = dist; pinching = true
                                         pressed.forEach { it.consume() }
                                         continue
                                     }
-                                    if (pinching) continue
+                                    // After a pinch, ignore the remaining finger
+                                    // until everything lifts (no zoom/move drift).
+                                    if (pinching) {
+                                        pressed.forEach { it.consume() }
+                                        continue
+                                    }
                                     val change = pressed[0]
                                     val pos = change.position
                                     val docPos = toDoc(pos)
                                     moved += hypot(pos.x - lastPos.x, pos.y - lastPos.y)
+                                    if (brushCursor != null) brushCursor = pos
                                     when (tool) {
                                         Tool.HAND -> pan += pos - lastPos
                                         Tool.MOVE -> {
@@ -599,7 +873,6 @@ fun EditorScreen(
                                                 val dy = docPos.y - lastDoc.y
                                                 sel.offsetX += dx
                                                 sel.offsetY += dy
-                                                // Linked layers and group children move together.
                                                 doc.layers.forEach { other ->
                                                     if (other.id != sel.id && !other.locked &&
                                                         ((sel.linked && other.linked) ||
@@ -609,42 +882,86 @@ fun EditorScreen(
                                                         other.offsetY += dy
                                                     }
                                                 }
-                                                bump()
+                                                // Snap layer centre to canvas centre.
+                                                val b = sel.bounds(doc.width, doc.height)
+                                                val snap = 14f / scale().coerceAtLeast(0.05f)
+                                                snapGuideX = abs(b.centerX() - doc.width / 2f) < snap
+                                                snapGuideY = abs(b.centerY() - doc.height / 2f) < snap
+                                                if (snapGuideX) {
+                                                    val adj = doc.width / 2f - b.centerX()
+                                                    sel.offsetX += adj
+                                                }
+                                                if (snapGuideY) {
+                                                    val adj = doc.height / 2f - b.centerY()
+                                                    sel.offsetY += adj
+                                                }
+                                                bumpThrottled(16)
                                             }
                                         }
                                         Tool.BRUSH, Tool.ERASER -> {
                                             if (moved > 1f) {
                                                 beginStrokeIfNeeded()
-                                                // Stylus pressure scales size/opacity.
                                                 val pressure = if (change.type ==
                                                     androidx.compose.ui.input.pointer.PointerType.Stylus
                                                 ) change.pressure.coerceIn(0.05f, 1f) else 1f
                                                 val sel = doc.selected()
-                                                if (maskEdit && sel?.mask != null) {
+                                                // Interpolated points (incl. historical
+                                                // samples) for a smooth, gap-free stroke.
+                                                val points = change.historical
+                                                    .map { toDoc(it.position) } + docPos
+                                                var prev = lastDoc
+                                                if (overlayTarget != null && overlayBitmap != null) {
+                                                    val overlayLayer = Layer(
+                                                        name = "overlay", type = LayerType.PAINT,
+                                                        bitmap = overlayBitmap
+                                                    )
+                                                    val color = when {
+                                                        overlayIsMask ->
+                                                            if (maskPaintWhite) AndroidColor.WHITE
+                                                            else AndroidColor.BLACK
+                                                        overlayErase -> AndroidColor.WHITE
+                                                        else -> fgColor.toArgb()
+                                                    }
+                                                    for (pt in points) {
+                                                        drawStrokeSegment(
+                                                            overlayLayer, prev, pt,
+                                                            brushSize * pressure, brushHardness,
+                                                            100f, color, erase = false
+                                                        )
+                                                        prev = pt
+                                                    }
+                                                    overlayVersion++
+                                                } else if (maskEdit && sel?.mask != null) {
                                                     val maskLayer = Layer(
                                                         name = "mask", type = LayerType.PAINT,
                                                         bitmap = sel.mask,
                                                         offsetX = sel.offsetX, offsetY = sel.offsetY
                                                     )
-                                                    drawStrokeSegment(
-                                                        maskLayer, lastDoc, docPos,
-                                                        brushSize * pressure, brushHardness,
-                                                        brushOpacity * pressure,
-                                                        if (maskPaintWhite) AndroidColor.WHITE
-                                                        else AndroidColor.BLACK,
-                                                        erase = false
-                                                    )
-                                                    bump()
+                                                    for (pt in points) {
+                                                        drawStrokeSegment(
+                                                            maskLayer, prev, pt,
+                                                            brushSize * pressure, brushHardness,
+                                                            brushOpacity * pressure,
+                                                            if (maskPaintWhite) AndroidColor.WHITE
+                                                            else AndroidColor.BLACK,
+                                                            erase = false
+                                                        )
+                                                        prev = pt
+                                                    }
+                                                    bumpThrottled(24)
                                                 } else {
                                                     val layer = ensurePaintLayer()
                                                     if (layer?.bitmap != null) {
-                                                        drawStrokeSegment(
-                                                            layer, lastDoc, docPos,
-                                                            brushSize * pressure, brushHardness,
-                                                            brushOpacity * brushFlow / 100f * pressure,
-                                                            fgColor.toArgb(), tool == Tool.ERASER
-                                                        )
-                                                        bump()
+                                                        for (pt in points) {
+                                                            drawStrokeSegment(
+                                                                layer, prev, pt,
+                                                                brushSize * pressure, brushHardness,
+                                                                brushOpacity * brushFlow / 100f * pressure,
+                                                                fgColor.toArgb(), tool == Tool.ERASER
+                                                            )
+                                                            prev = pt
+                                                        }
+                                                        bumpThrottled(24)
                                                     }
                                                 }
                                             }
@@ -660,8 +977,10 @@ fun EditorScreen(
                                                     val m = selMask
                                                     if (snap != null && m != null) {
                                                         quickSelectAdd(
-                                                            m, snap, 0f, 0f, docPos.x, docPos.y,
-                                                            brushSize / 2f, tolerance.roundToInt()
+                                                            m, snap, 0f, 0f,
+                                                            docPos.x, docPos.y,
+                                                            brushSize / 2f,
+                                                            tolerance.roundToInt()
                                                         )
                                                         selVersion++
                                                     }
@@ -678,16 +997,14 @@ fun EditorScreen(
                                                 beginStrokeIfNeeded()
                                                 val snap = strokeSnapshot
                                                 if (snap != null) {
-                                                    // Source snapshot is layer-sized; wrap in
-                                                    // document-sized bitmap for cloneSegment.
                                                     cloneSegment(
                                                         sel, snap,
                                                         lastDoc.x to lastDoc.y, docPos.x to docPos.y,
-                                                        toDoc(startPos).x - src.x,
-                                                        toDoc(startPos).y - src.y,
+                                                        startDoc.x - src.x,
+                                                        startDoc.y - src.y,
                                                         brushSize, brushOpacity, healing
                                                     )
-                                                    bump()
+                                                    bumpThrottled(24)
                                                 }
                                             }
                                         }
@@ -702,18 +1019,20 @@ fun EditorScreen(
                                                         lastDoc.x to lastDoc.y, docPos.x to docPos.y,
                                                         liquifySize, liquifyStrength / 100f
                                                     )
-                                                    // Refresh snapshot so pushes accumulate.
-                                                    strokeSnapshot = sel.bitmap!!
-                                                        .copy(Bitmap.Config.ARGB_8888, true)
-                                                    bump()
+                                                    val now = System.currentTimeMillis()
+                                                    if (now - lastSnapshotRefresh > 90L) {
+                                                        lastSnapshotRefresh = now
+                                                        strokeSnapshot = sel.bitmap!!
+                                                            .copy(Bitmap.Config.ARGB_8888, true)
+                                                    }
+                                                    bumpThrottled(24)
                                                 }
                                             }
                                         }
                                         Tool.SHAPE -> {
-                                            val a = toDoc(startPos)
                                             shapeRect = RectF(
-                                                min(a.x, docPos.x), min(a.y, docPos.y),
-                                                max(a.x, docPos.x), max(a.y, docPos.y)
+                                                min(startDoc.x, docPos.x), min(startDoc.y, docPos.y),
+                                                max(startDoc.x, docPos.x), max(startDoc.y, docPos.y)
                                             )
                                         }
                                         Tool.BGREMOVE -> {
@@ -727,27 +1046,24 @@ fun EditorScreen(
                                                     lastDoc.x to lastDoc.y, docPos.x to docPos.y,
                                                     brushSize, restore = bgMode == BgMode.RESTORE
                                                 )
-                                                bump()
+                                                bumpThrottled(24)
                                             }
                                         }
                                         Tool.MARQUEE -> {
-                                            val a = toDoc(startPos)
                                             selection = RectF(
-                                                min(a.x, docPos.x), min(a.y, docPos.y),
-                                                max(a.x, docPos.x), max(a.y, docPos.y)
+                                                min(startDoc.x, docPos.x), min(startDoc.y, docPos.y),
+                                                max(startDoc.x, docPos.x), max(startDoc.y, docPos.y)
                                             )
                                         }
                                         Tool.CROP -> {
-                                            val a = toDoc(startPos)
                                             var r = RectF(
-                                                min(a.x, docPos.x), min(a.y, docPos.y),
-                                                max(a.x, docPos.x), max(a.y, docPos.y)
+                                                min(startDoc.x, docPos.x), min(startDoc.y, docPos.y),
+                                                max(startDoc.x, docPos.x), max(startDoc.y, docPos.y)
                                             )
                                             cropRatio?.let { ratio ->
                                                 val h = r.width() / ratio
                                                 r = RectF(r.left, r.top, r.right, r.top + h)
                                             }
-                                            // Clamp to document
                                             r.left = r.left.coerceIn(0f, doc.width.toFloat())
                                             r.top = r.top.coerceIn(0f, doc.height.toFloat())
                                             r.right = r.right.coerceIn(0f, doc.width.toFloat())
@@ -759,6 +1075,17 @@ fun EditorScreen(
                                     lastPos = pos; lastDoc = docPos
                                     change.consume()
                                 }
+
+                                // Gesture end: commit overlay / final exact frame.
+                                brushCursor = null
+                                snapGuideX = false; snapGuideY = false
+                                if (overlayTarget != null) {
+                                    commitOverlay()
+                                    bump()
+                                } else if (strokeStarted) {
+                                    bump()
+                                }
+                                strokeActive = false
 
                                 // Drag finalise
                                 if (!pinching && moved >= 12f) {
@@ -802,25 +1129,35 @@ fun EditorScreen(
                                     }
                                 }
 
-                                // Tap handling
-                                if (!pinching && moved < 12f) {
+                                // Tap handling (only when no stroke happened)
+                                if (!pinching && !strokeStarted && moved < 12f) {
                                     val docPos = toDoc(startPos)
                                     when (tool) {
                                         Tool.EYEDROPPER -> {
                                             val x = docPos.x.roundToInt()
                                             val y = docPos.y.roundToInt()
-                                            // Fresh composite: the captured one may be stale.
-                                            val fresh = doc.composite()
-                                            if (x in 0 until fresh.width && y in 0 until fresh.height) {
-                                                setFg(Color(fresh.getPixel(x, y)))
+                                            val fresh = doc.compositePreview(1024)
+                                            val fx = (x.toFloat() / doc.width * fresh.width).roundToInt()
+                                            val fy = (y.toFloat() / doc.height * fresh.height).roundToInt()
+                                            if (fx in 0 until fresh.width && fy in 0 until fresh.height) {
+                                                setFg(Color(fresh.getPixel(fx, fy)))
                                                 toast("အရောင် ယူပြီးပါပြီ")
                                             }
                                         }
                                         Tool.ZOOM -> zoom = (zoom * 1.3f).coerceAtMost(8f)
                                         Tool.TYPE -> {
-                                            val sel = doc.selected()
-                                            if (sel?.type != LayerType.TEXT) {
-                                                history.push(doc)
+                                            // Tap an existing text layer to edit it;
+                                            // tap elsewhere to create a new one.
+                                            val hit = doc.layers.asReversed().firstOrNull {
+                                                it.type == LayerType.TEXT && it.visible &&
+                                                    it.bounds(doc.width, doc.height)
+                                                        .contains(docPos.x, docPos.y)
+                                            }
+                                            if (hit != null) {
+                                                doc.selectedId = hit.id
+                                                bump()
+                                            } else if (doc.selected()?.type != LayerType.TEXT) {
+                                                history.push(doc, "Add text layer")
                                                 val layer = Layer(
                                                     name = "Text ${doc.layers.size + 1}",
                                                     type = LayerType.TEXT,
@@ -837,7 +1174,6 @@ fun EditorScreen(
                                             showTextDialog = true
                                         }
                                         Tool.BRUSH, Tool.ERASER -> {
-                                            // Single dot
                                             val sel = doc.selected()
                                             if (maskEdit && sel?.mask != null) {
                                                 history.push(doc, "Paint mask")
@@ -868,17 +1204,24 @@ fun EditorScreen(
                                             }
                                         }
                                         Tool.LASSO -> {
-                                            if (selectMode == SelectMode.WAND) {
-                                                val snap = doc.composite()
-                                                val m = magicWand(
-                                                    snap, 0f, 0f, doc.width, doc.height,
-                                                    docPos.x.roundToInt(), docPos.y.roundToInt(),
-                                                    tolerance.roundToInt()
-                                                )
-                                                if (m != null && !m.isEmpty()) {
-                                                    selMask = m; selVersion++
-                                                    toast("Magic Wand selection ရပြီးပါပြီ")
-                                                } else toast("Selection မရပါ — tolerance တိုးကြည့်ပါ")
+                                            if (selectMode == SelectMode.WAND && busy == null) {
+                                                busy = "Magic Wand…"
+                                                val tol = tolerance.roundToInt()
+                                                scope.launch {
+                                                    val m = withContext(Dispatchers.Default) {
+                                                        val snap = doc.composite()
+                                                        magicWand(
+                                                            snap, 0f, 0f, doc.width, doc.height,
+                                                            docPos.x.roundToInt(),
+                                                            docPos.y.roundToInt(), tol
+                                                        )
+                                                    }
+                                                    busy = null
+                                                    if (m != null && !m.isEmpty()) {
+                                                        selMask = m; selVersion++
+                                                        toast("Magic Wand selection ရပြီးပါပြီ")
+                                                    } else toast("Selection မရပါ — tolerance တိုးကြည့်ပါ")
+                                                }
                                             }
                                         }
                                         Tool.CLONE -> {
@@ -891,22 +1234,28 @@ fun EditorScreen(
                                         Tool.BGREMOVE -> {
                                             val sel = doc.selected()
                                             if (bgMode == BgMode.REMOVE && sel?.bitmap != null &&
-                                                !sel.locked
+                                                !sel.locked && busy == null
                                             ) {
                                                 if (bgOriginal == null) {
                                                     bgOriginal = sel.bitmap!!
                                                         .copy(Bitmap.Config.ARGB_8888, true)
                                                 }
                                                 history.push(doc, "Remove background")
-                                                val ok = removeBackgroundAt(
-                                                    sel, docPos.x, docPos.y,
-                                                    bgTolerance.roundToInt(),
-                                                    bgFeather.roundToInt()
-                                                )
-                                                if (ok) {
-                                                    bump()
-                                                    toast("နောက်ခံ ဖြတ်ပြီးပါပြီ — Erase/Restore နဲ့ အစွန်းပြင်နိုင်ပါတယ်")
-                                                } else toast("နောက်ခံ ဖြတ်မရပါ — layer/tolerance စစ်ပါ")
+                                                val tol = bgTolerance.roundToInt()
+                                                val fea = bgFeather.roundToInt()
+                                                busy = "Background remover…"
+                                                scope.launch {
+                                                    val ok = withContext(Dispatchers.Default) {
+                                                        removeBackgroundAt(
+                                                            sel, docPos.x, docPos.y, tol, fea
+                                                        )
+                                                    }
+                                                    busy = null
+                                                    if (ok) {
+                                                        bump()
+                                                        toast("နောက်ခံ ဖြတ်ပြီးပါပြီ — Erase/Restore နဲ့ အစွန်းပြင်နိုင်ပါတယ်")
+                                                    } else toast("နောက်ခံ ဖြတ်မရပါ — layer/tolerance စစ်ပါ")
+                                                }
                                             }
                                         }
                                         else -> {}
@@ -918,46 +1267,86 @@ fun EditorScreen(
                 ) {
                     val s = scale(); val o = origin()
                     val docWpx = doc.width * s; val docHpx = doc.height * s
-                    // Checkerboard (transparency)
-                    val cell = 10f
-                    var cy = 0f
-                    while (cy < docHpx) {
-                        var cx = 0f
-                        var row = (cy / cell).toInt()
-                        while (cx < docWpx) {
-                            val col = (cx / cell).toInt()
-                            drawRect(
-                                if ((row + col) % 2 == 0) Color(0xFF3A3A3A) else Color(0xFF2A2A2A),
-                                topLeft = Offset(o.x + cx, o.y + cy),
-                                size = Size(min(cell, docWpx - cx), min(cell, docHpx - cy))
+                    // Checkerboard (transparency) via cached tile shader —
+                    // one rect instead of thousands per frame.
+                    val overlay = if (overlayTarget != null) overlayBitmap else null
+                    val overlayDrawVersion = overlayVersion
+                    if (overlay != null) {
+                        drawContext.canvas.saveLayer(
+                            Rect(o.x, o.y, o.x + docWpx, o.y + docHpx), ComposePaint()
+                        )
+                    }
+                    drawContext.canvas.nativeCanvas.apply {
+                        val paint = AndroidPaint().apply {
+                            shader = android.graphics.BitmapShader(
+                                checkerTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT
                             )
-                            cx += cell
                         }
-                        cy += cell
+                        save()
+                        translate(o.x, o.y)
+                        drawRect(0f, 0f, docWpx, docHpx, paint)
+                        restore()
                     }
                     drawImage(
                         displayBitmap.asImageBitmap(),
                         dstOffset = IntOffset(o.x.roundToInt(), o.y.roundToInt()),
                         dstSize = IntSize(docWpx.roundToInt().coerceAtLeast(1), docHpx.roundToInt().coerceAtLeast(1))
                     )
+                    if (overlay != null) {
+                        drawImage(
+                            overlay.asImageBitmap(),
+                            dstOffset = IntOffset(o.x.roundToInt(), o.y.roundToInt()),
+                            dstSize = IntSize(
+                                docWpx.roundToInt().coerceAtLeast(1),
+                                docHpx.roundToInt().coerceAtLeast(1)
+                            ),
+                            alpha = if (overlayIsMask) 0.55f else overlayAlpha,
+                            blendMode = if (overlayErase) ComposeBlendMode.DstOut
+                            else ComposeBlendMode.SrcOver
+                        )
+                        drawContext.canvas.restore()
+                    }
+                    // Document edge
+                    drawRect(
+                        Color(0xFF4A4A4A), Offset(o.x, o.y), Size(docWpx, docHpx),
+                        style = Stroke(1f)
+                    )
                     // Grid
                     if (settings.grid) {
                         val step = max(10f, doc.width / 12f) * s
                         var gx = o.x + step
                         while (gx < o.x + docWpx) {
-                            drawLine(Color(0x55FFFFFF), Offset(gx, o.y), Offset(gx, o.y + docHpx), 1f)
+                            drawLine(Color(0x33FFFFFF), Offset(gx, o.y), Offset(gx, o.y + docHpx), 1f)
                             gx += step
                         }
                         var gy = o.y + step
                         while (gy < o.y + docHpx) {
-                            drawLine(Color(0x55FFFFFF), Offset(o.x, gy), Offset(o.x + docWpx, gy), 1f)
+                            drawLine(Color(0x33FFFFFF), Offset(o.x, gy), Offset(o.x + docWpx, gy), 1f)
                             gy += step
                         }
                     }
                     // Guides (centre)
                     if (settings.guides) {
-                        drawLine(Color(0xCC00E5FF), Offset(o.x + docWpx / 2, o.y), Offset(o.x + docWpx / 2, o.y + docHpx), 1f)
-                        drawLine(Color(0xAAFF0080), Offset(o.x, o.y + docHpx / 2), Offset(o.x + docWpx, o.y + docHpx / 2), 1f)
+                        drawLine(Color(0x6600E5FF), Offset(o.x + docWpx / 2, o.y), Offset(o.x + docWpx / 2, o.y + docHpx), 1f)
+                        drawLine(Color(0x66FF4FA3), Offset(o.x, o.y + docHpx / 2), Offset(o.x + docWpx, o.y + docHpx / 2), 1f)
+                    }
+                    // Snap-to-centre guides flash while moving a layer
+                    if (snapGuideX) {
+                        drawLine(Color(0xFFFF4FA3), Offset(o.x + docWpx / 2, 0f),
+                            Offset(o.x + docWpx / 2, size.height), 1.2f)
+                    }
+                    if (snapGuideY) {
+                        drawLine(Color(0xFFFF4FA3), Offset(0f, o.y + docHpx / 2),
+                            Offset(size.width, o.y + docHpx / 2), 1.2f)
+                    }
+                    // Brush cursor ring
+                    brushCursor?.let { cursor ->
+                        val radius = when (tool) {
+                            Tool.WARP -> liquifySize * s / 2f
+                            else -> brushSize * s / 2f
+                        }
+                        drawCircle(Color(0xAAFFFFFF), radius, cursor, style = Stroke(1.2f))
+                        drawCircle(Color(0xAA000000), radius + 1.2f, cursor, style = Stroke(0.8f))
                     }
                     // Selection / crop rect
                     val activeRect = if (tool == Tool.CROP) cropRect else selection
@@ -1055,12 +1444,11 @@ fun EditorScreen(
                 }
             }
 
-            // Right panel dock
+            // Right panel dock (opaque, 40dp touch targets)
             Column(
-                Modifier.width(38.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                Modifier.width(44.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 listOf(
                     Panel.LAYERS to Icons.Filled.Layers,
@@ -1068,23 +1456,151 @@ fun EditorScreen(
                     Panel.PROPERTIES to Icons.Filled.Info,
                     Panel.HISTORY to Icons.Filled.History
                 ).forEach { (p, icon) ->
-                    Icon(icon, p.name,
-                        tint = if (panel == p) PsBlue else PsMuted,
-                        modifier = Modifier.size(20.dp).clickable { panel = p })
+                    Box(
+                        Modifier.size(40.dp)
+                            .background(
+                                if (panel == p) Color(0xFF454545) else Color.Transparent,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { panel = p; if (panelHeightDp < 100f) panelHeightDp = 292f },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(icon, p.name,
+                            tint = if (panel == p) PsBlue else PsMuted,
+                            modifier = Modifier.size(21.dp))
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
+        // Selection status chip
+        if (selMask?.isEmpty() == false) {
+            Row(
+                Modifier.align(Alignment.TopStart).padding(start = 54.dp, top = 8.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
+                    .border(1.dp, PsLine, RoundedCornerShape(14.dp))
+                    .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Selection active", color = PsText, fontSize = 10.sp, maxLines = 1)
+                Box(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(PsSelected)
+                        .clickable { selMask = null; selection = null; selVersion++ }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) { Text("Deselect", color = Color.White, fontSize = 10.sp) }
+            }
+        }
+        if (maskEdit) {
+            Row(
+                Modifier.align(Alignment.TopEnd).padding(end = 52.dp, top = 8.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
+                    .border(1.dp, PsBlue, RoundedCornerShape(14.dp))
+                    .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Mask Edit", color = PsBlue, fontSize = 10.sp, maxLines = 1)
+                Box(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(PsPanel2)
+                        .clickable { maskEdit = false }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) { Text("Done", color = PsText, fontSize = 10.sp) }
+            }
+        }
+        // Busy indicator for heavy background operations
+        busy?.let { label ->
+            Box(
+                Modifier.fillMaxSize().background(Color(0x40000000))
+                    .clickable { /* consume touches while busy */ }
+            )
+            Row(
+                Modifier.align(Alignment.Center)
+                    .clip(RoundedCornerShape(8.dp)).background(Color(0xE62B2B2B))
+                    .border(1.dp, PsLine, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = PsBlue, strokeWidth = 2.dp, modifier = Modifier.size(20.dp)
+                )
+                Text(label, color = PsText, fontSize = 12.sp)
+            }
+        }
+        // Snackbar-style message, above the bottom panel
+        message?.let { msg ->
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(horizontal = 54.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(8.dp)).background(Color(0xF2383838))
+                    .border(1.dp, PsLine, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+            ) {
+                Text(msg, color = Color.White, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+        }
 
-        // ---- Bottom panel ---------------------------------------------------
-        Box(Modifier.fillMaxWidth().height(292.dp).background(PsPanel)) {
+        // ---- Bottom panel (drag handle: collapsed / half / full) ------------
+        Column(
+            Modifier.fillMaxWidth().height(panelHeightDp.dp).background(PsPanel)
+                .clipToBounds()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().height(24.dp).background(PsPanel2)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                panelHeightDp = listOf(36f, 190f, 292f, 430f)
+                                    .minByOrNull { kotlin.math.abs(it - panelHeightDp) }
+                                    ?: 292f
+                            }
+                        ) { change, dragAmount ->
+                            panelHeightDp = (panelHeightDp - dragAmount / density)
+                                .coerceIn(36f, 460f)
+                            change.consume()
+                        }
+                    }
+                    .clickable {
+                        panelHeightDp = when {
+                            panelHeightDp < 100f -> 292f
+                            panelHeightDp < 240f -> 292f
+                            panelHeightDp < 360f -> 430f
+                            else -> 190f
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    Modifier.width(44.dp).height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)).background(Color(0xFF777777))
+                )
+                if (panelHeightDp < 100f) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        when (panel) {
+                            Panel.LAYERS -> "Layers"
+                            Panel.ADJUST -> "Adjustments"
+                            Panel.PROPERTIES -> "Properties"
+                            Panel.HISTORY -> "History"
+                        } + "  ▲",
+                        color = PsMuted, fontSize = 11.sp
+                    )
+                }
+            }
+            if (panelHeightDp >= 100f) {
+            Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
             when (panel) {
                 Panel.LAYERS -> LayersPanel(
                     doc = doc, version = version,
-                    onSelect = { doc.selectedId = it; bump() },
+                    onSelect = { doc.selectedId = it; bgOriginal = null; bump() },
                     onToggleEye = { layer -> layer.visible = !layer.visible; bump() },
                     onToggleLock = { layer -> layer.locked = !layer.locked; bump() },
-                    onOpacity = { layer, v -> layer.opacity = v; bump() },
-                    onFill = { layer, v -> layer.fill = v; bump() },
+                    onOpacity = { layer, v -> layer.opacity = v; bumpThrottled(16) },
+                    onFill = { layer, v -> layer.fill = v; bumpThrottled(16) },
+                    onBeforeOpacityFill = { history.push(doc, "Layer opacity/fill") },
                     onBlend = { layer, b -> history.push(doc); layer.blend = b; bump() },
                     onAddPaint = {
                         history.push(doc)
@@ -1230,22 +1746,27 @@ fun EditorScreen(
                     onBeforeChange = { history.push(doc) },
                     onApplyCurves = { lut ->
                         val sel = doc.selected()
-                        if (sel?.bitmap != null && !sel.locked) {
-                            history.push(doc)
-                            applyLut(sel.bitmap!!, lut)
-                            bump()
-                            toast("Curves အသုံးချပြီးပါပြီ")
+                        if (sel?.bitmap != null && !sel.locked && busy == null) {
+                            history.push(doc, "Curves")
+                            val bmp = sel.bitmap!!
+                            busy = "Curves…"
+                            scope.launch {
+                                withContext(Dispatchers.Default) { applyLut(bmp, lut) }
+                                busy = null; bump()
+                                toast("Curves အသုံးချပြီးပါပြီ")
+                            }
                         } else toast("Raster layer ရွေးထားဖို့ လိုပါတယ်")
                     }
                 )
                 Panel.PROPERTIES -> PropertiesPanel(
                     doc = doc, settings = settings, onSettingsChange = onSettingsChange,
-                    onChanged = { bump() },
+                    onChanged = { clearStaleSelection(); bump() },
                     onBeforeChange = { history.push(doc) },
                     onRename = { renameTarget = it }
                 )
                 Panel.HISTORY -> Column(
-                    Modifier.fillMaxSize().padding(14.dp).verticalScroll(rememberScrollState())
+                    Modifier.fillMaxSize().background(PsPanel).clipToBounds()
+                        .padding(14.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text("History", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
@@ -1265,7 +1786,9 @@ fun EditorScreen(
                             Modifier.fillMaxWidth()
                                 .clickable {
                                     val target = history.jumpForward(doc, i + 1)
-                                    if (target != null) { doc = target; bump() }
+                                    if (target != null) {
+                                        doc = target; clearStaleSelection(); bump()
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
@@ -1288,7 +1811,9 @@ fun EditorScreen(
                             Modifier.fillMaxWidth()
                                 .clickable {
                                     val target = history.jumpBack(doc, i + 1)
-                                    if (target != null) { doc = target; bump() }
+                                    if (target != null) {
+                                        doc = target; clearStaleSelection(); bump()
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
@@ -1305,19 +1830,39 @@ fun EditorScreen(
                     Text("Memory: ${formatBytes(docMemoryBytes(doc))}", color = PsMuted, fontSize = 11.sp)
                 }
             }
+            }
+            }
         }
 
         // ---- Status bar -----------------------------------------------------
         Row(
             Modifier.fillMaxWidth().background(PsPanel2)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("${(zoom * 100).roundToInt()}%", color = PsMuted, fontSize = 10.sp)
-            Text("${doc.width} × ${doc.height} px", color = PsMuted, fontSize = 10.sp)
-            Text("RGB/8", color = PsMuted, fontSize = 10.sp)
-            Spacer(Modifier.weight(1f))
-            Text("Doc: ${formatBytes(docMemoryBytes(doc))}", color = PsMuted, fontSize = 10.sp)
+            Box(
+                Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF242424))
+                    .border(1.dp, PsLine, RoundedCornerShape(4.dp))
+                    .clickable { zoom = 1f; pan = Offset.Zero }
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                Text("${(zoom * 100).roundToInt()}%", color = Color.White,
+                    fontSize = 11.sp, maxLines = 1, softWrap = false)
+            }
+            PsChip("Fit") { zoom = 1f; pan = Offset.Zero }
+            PsChip("100%") {
+                val fit = fitScale()
+                if (fit > 0f) zoom = (1f / fit).coerceIn(0.1f, 8f)
+                pan = Offset.Zero
+            }
+            Text(
+                "${doc.width} × ${doc.height} px · RGB/8",
+                color = PsMuted, fontSize = 10.sp, maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+            )
+            Text(formatBytes(docMemoryBytes(doc)), color = PsMuted, fontSize = 10.sp,
+                maxLines = 1, softWrap = false)
         }
     }
 
@@ -1338,7 +1883,7 @@ fun EditorScreen(
         var name by remember(layer.id) { mutableStateOf(layer.name) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = PsPanel,
+            containerColor = PsPanel, shape = RoundedCornerShape(10.dp),
             title = { Text("Rename Layer", color = Color.White, fontSize = 15.sp) },
             text = {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true)
@@ -1357,9 +1902,23 @@ fun EditorScreen(
 
     if (showExportDialog) {
         ExportDialog(
-            doc = doc, composite = composite, settings = settings,
+            doc = doc, settings = settings,
             onSettingsChange = onSettingsChange,
-            onDismiss = { showExportDialog = false }
+            onDismiss = { showExportDialog = false },
+            onMessage = { toast(it) }
+        )
+    }
+
+    if (pickerTarget != 0) {
+        ColorPickerDialog(
+            title = if (pickerTarget == 1) "Foreground Colour" else "Background Colour",
+            initial = if (pickerTarget == 1) fgColor else bgColor,
+            recentColors = recentColors,
+            onDismiss = { pickerTarget = 0 },
+            onPick = { c ->
+                if (pickerTarget == 1) setFg(c) else setBg(c)
+                pickerTarget = 0
+            }
         )
     }
 
@@ -1441,7 +2000,7 @@ fun PsButton(label: String, primary: Boolean = false, onClick: () -> Unit) {
             .background(if (primary) PsBlue else PsPanel2)
             .border(1.dp, if (primary) PsBlue else PsLine, RoundedCornerShape(5.dp))
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Text(label, color = if (primary) Color(0xFF06121D) else PsText,
             fontSize = 11.sp, fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal)
@@ -1455,28 +2014,109 @@ fun PsChip(label: String, active: Boolean = false, onClick: () -> Unit = {}) {
             .background(if (active) PsSelected else Color(0xFF242424))
             .border(1.dp, if (active) PsBlue else Color(0xFF4A4A4A), RoundedCornerShape(4.dp))
             .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp)
-    ) { Text(label, color = if (active) Color.White else PsText, fontSize = 10.sp) }
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    ) {
+        Text(label, color = if (active) Color.White else PsText, fontSize = 11.sp,
+            maxLines = 1, softWrap = false)
+    }
+}
+
+/**
+ * Photoshop-style thin slider used everywhere: 3dp track, subtle blue fill,
+ * small round thumb, generous 36dp touch height. [onStart] fires once when
+ * the drag begins (history push), [onFinished] when it ends.
+ */
+@Composable
+fun PsThinSlider(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    onStart: () -> Unit = {},
+    onFinished: () -> Unit = {},
+    onChange: (Float) -> Unit
+) {
+    val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnStart by rememberUpdatedState(onStart)
+    val currentOnFinished by rememberUpdatedState(onFinished)
+    val currentRange by rememberUpdatedState(range)
+    val fraction = if (range.endInclusive > range.start) {
+        ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+    } else 0f
+    Canvas(
+        modifier.height(36.dp).pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val downEvent = awaitPointerEvent()
+                    val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
+                    currentOnStart()
+                    fun update(x: Float) {
+                        val r = currentRange
+                        val f = (x / size.width.toFloat()).coerceIn(0f, 1f)
+                        currentOnChange(r.start + f * (r.endInclusive - r.start))
+                    }
+                    update(down.position.x)
+                    down.consume()
+                    var up = false
+                    while (!up) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            up = true
+                        } else {
+                            update(change.position.x)
+                            change.consume()
+                        }
+                    }
+                    currentOnFinished()
+                }
+            }
+        }
+    ) {
+        val cy = size.height / 2f
+        val trackH = 3.dp.toPx()
+        val thumbR = 7.dp.toPx()
+        val usableW = (size.width - thumbR * 2).coerceAtLeast(1f)
+        val thumbX = thumbR + fraction * usableW
+        // Track
+        drawRoundRect(
+            Color(0xFF4A4A4A),
+            topLeft = Offset(thumbR, cy - trackH / 2f),
+            size = Size(usableW, trackH),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f)
+        )
+        // Fill
+        if (fraction > 0f) {
+            drawRoundRect(
+                PsBlue.copy(alpha = 0.85f),
+                topLeft = Offset(thumbR, cy - trackH / 2f),
+                size = Size((thumbX - thumbR).coerceAtLeast(trackH), trackH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f)
+            )
+        }
+        // Thumb
+        drawCircle(Color(0xFF2B2B2B), thumbR + 1.dp.toPx(), Offset(thumbX, cy))
+        drawCircle(Color(0xFFE8E8E8), thumbR, Offset(thumbX, cy))
+        drawCircle(Color(0xFF9A9A9A), thumbR, Offset(thumbX, cy), style = Stroke(1.dp.toPx()))
+    }
 }
 
 @Composable
-fun PsSliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>, display: String, onChange: (Float) -> Unit) {
+fun PsSliderRow(
+    label: String, value: Float, range: ClosedFloatingPointRange<Float>,
+    display: String, onFinished: () -> Unit = {}, onChange: (Float) -> Unit
+) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(label, color = PsText, fontSize = 11.sp, modifier = Modifier.width(86.dp))
-        Slider(
-            value = value, onValueChange = onChange, valueRange = range,
-            modifier = Modifier.weight(1f).height(28.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = Color(0xFFDDDDDD), activeTrackColor = PsBlue,
-                inactiveTrackColor = Color(0xFF4A4A4A)
-            )
-        )
+        Text(label, color = PsText, fontSize = 11.sp, maxLines = 1,
+            modifier = Modifier.width(84.dp))
+        PsThinSlider(value, range, Modifier.weight(1f), onFinished = onFinished) {
+            onChange(it)
+        }
         Box(
-            Modifier.width(52.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF242424))
+            Modifier.width(54.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF242424))
                 .border(1.dp, Color(0xFF4A4A4A), RoundedCornerShape(3.dp))
-                .padding(vertical = 3.dp),
+                .padding(vertical = 5.dp),
             contentAlignment = Alignment.Center
-        ) { Text(display, color = Color.White, fontSize = 10.sp) }
+        ) { Text(display, color = Color.White, fontSize = 11.sp, maxLines = 1, softWrap = false) }
     }
 }
 
@@ -1509,10 +2149,10 @@ fun drawStrokeSegment(
     )
 }
 
-fun applyGradient(layer: Layer, fg: Int, toTransparent: Boolean) {
+fun applyGradient(layer: Layer, fg: Int, endColor: Int?) {
     val bmp = layer.bitmap ?: return
-    val end = if (toTransparent) AndroidColor.argb(0, AndroidColor.red(fg), AndroidColor.green(fg), AndroidColor.blue(fg))
-    else AndroidColor.BLACK
+    val end = endColor
+        ?: AndroidColor.argb(0, AndroidColor.red(fg), AndroidColor.green(fg), AndroidColor.blue(fg))
     val paint = AndroidPaint().apply {
         shader = LinearGradient(
             0f, 0f, bmp.width.toFloat(), bmp.height.toFloat(),

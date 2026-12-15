@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -87,7 +93,7 @@ fun loadSettings(context: Context): AppSettings {
     val p = context.getSharedPreferences("shwephoto", Context.MODE_PRIVATE)
     return AppSettings(
         rulers = p.getBoolean("rulers", true),
-        guides = p.getBoolean("guides", true),
+        guides = p.getBoolean("guides_v3", false),
         grid = p.getBoolean("grid", false),
         exportPng = p.getBoolean("exportPng", true),
         exportQuality = p.getInt("exportQuality", 92)
@@ -96,7 +102,7 @@ fun loadSettings(context: Context): AppSettings {
 
 fun storeSettings(context: Context, s: AppSettings) {
     context.getSharedPreferences("shwephoto", Context.MODE_PRIVATE).edit()
-        .putBoolean("rulers", s.rulers).putBoolean("guides", s.guides)
+        .putBoolean("rulers", s.rulers).putBoolean("guides_v3", s.guides)
         .putBoolean("grid", s.grid).putBoolean("exportPng", s.exportPng)
         .putInt("exportQuality", s.exportQuality).apply()
 }
@@ -241,13 +247,19 @@ fun ShwePhotoApp() {
 @Composable
 fun AppTopBar(title: String, subtitle: String, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().background(PsPanel).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().background(PsPanel)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            Icon(Icons.Filled.ArrowBack, "Back", tint = PsMuted,
-                modifier = Modifier.size(20.dp).clickable { onBack() })
-            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier.size(40.dp).clickable { onBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.ArrowBack, "Back", tint = PsMuted,
+                    modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(4.dp))
         }
         Box(
             Modifier.size(28.dp).clip(RoundedCornerShape(5.dp))
@@ -256,8 +268,10 @@ fun AppTopBar(title: String, subtitle: String, onBack: (() -> Unit)? = null, act
         ) { Text("S", color = PsBlue, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = PsMuted, fontSize = 10.sp)
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = PsMuted, fontSize = 10.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
         actions()
     }
@@ -279,10 +293,18 @@ fun HomeScreen(
     var showCustom by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ProjectMeta?>(null) }
 
-    Column(Modifier.fillMaxSize().background(PsBg)) {
-        AppTopBar("ShwePhoto Pro", "Home · Offline · No account") {
-            Icon(Icons.Filled.Settings, "Settings", tint = PsMuted,
-                modifier = Modifier.size(21.dp).clickable { onSettings() })
+    Column(
+        Modifier.fillMaxSize().background(PsPanel)
+            .statusBarsPadding().navigationBarsPadding().background(PsBg)
+    ) {
+        AppTopBar("ShwePhoto Pro", "v0.3.0 · Home · Offline · No account") {
+            Box(
+                Modifier.size(40.dp).clickable { onSettings() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Settings, "Settings", tint = PsMuted,
+                    modifier = Modifier.size(21.dp))
+            }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Text("New Document", color = Color.White, fontSize = 13.sp,
@@ -375,7 +397,7 @@ fun HomeScreen(
             val fmt = remember { SimpleDateFormat("d MMM, HH:mm", Locale.US) }
             projects.forEach { meta ->
                 HomeRow(
-                    thumb = { PresetThumb(meta.width.coerceAtLeast(1), meta.height.coerceAtLeast(1)) },
+                    thumb = { RecentThumb(meta) },
                     title = meta.name,
                     subtitle = "${meta.width} × ${meta.height} px · ${fmt.format(Date(meta.modified))}",
                     trailing = {
@@ -395,7 +417,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "Phase 1+2+3 အပြည့်အစုံ · Internet မလို · Generative Fill မပါ",
+                "v0.3.0 · Phase 1+2+3 အပြည့်အစုံ · Internet မလို · Generative Fill မပါ",
                 color = Color(0xFF777777), fontSize = 10.sp,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
@@ -409,7 +431,7 @@ fun HomeScreen(
         var height by remember { mutableStateOf("1080") }
         AlertDialog(
             onDismissRequest = { showCustom = false },
-            containerColor = PsPanel,
+            containerColor = PsPanel, shape = RoundedCornerShape(10.dp),
             title = { Text("New Document", color = Color.White, fontSize = 15.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -449,7 +471,7 @@ fun HomeScreen(
     deleteTarget?.let { meta ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            containerColor = PsPanel,
+            containerColor = PsPanel, shape = RoundedCornerShape(10.dp),
             title = { Text("Delete Project", color = Color.White, fontSize = 15.sp) },
             text = { Text("“${meta.name}” ကို ဖျက်မှာ သေချာလား?", color = PsText, fontSize = 12.sp) },
             confirmButton = {
@@ -467,12 +489,47 @@ fun HomeScreen(
 }
 
 @Composable
+fun RecentThumb(meta: ProjectMeta) {
+    val bmp = remember(meta.id, meta.modified) {
+        meta.thumbPath?.let { path ->
+            try {
+                android.graphics.BitmapFactory.decodeFile(path)
+            } catch (_: Exception) { null }
+        }
+    }
+    Box(
+        Modifier.size(width = 46.dp, height = 34.dp)
+            .background(Color(0xFF333333)).border(1.dp, PsLine)
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(), contentDescription = meta.name,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            PresetThumb(meta.width.coerceAtLeast(1), meta.height.coerceAtLeast(1))
+        }
+    }
+}
+
+@Composable
 fun PresetThumb(w: Int, h: Int) {
     Box(
         Modifier.size(width = 46.dp, height = 34.dp)
-            .background(Brush.linearGradient(listOf(Color(0xFF31456E), Color(0xFFC97E4E))))
-            .border(1.dp, PsLine)
-    )
+            .background(Color(0xFF2A2A2A)).border(1.dp, PsLine),
+        contentAlignment = Alignment.Center
+    ) {
+        val aspect = w.toFloat() / h.coerceAtLeast(1)
+        val tw = if (aspect >= 46f / 34f) 42.dp else (34f * aspect).dp
+        val th = if (aspect >= 46f / 34f) (42f / aspect).dp else 30.dp
+        Box(
+            Modifier.size(width = tw, height = th)
+                .background(
+                    Brush.linearGradient(listOf(Color(0xFF31456E), Color(0xFFC97E4E)))
+                )
+                .border(1.dp, Color(0xFF555555))
+        )
+    }
 }
 
 @Composable
@@ -483,15 +540,17 @@ fun HomeRow(
     onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().height(56.dp).clickable { onClick() }
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         thumb()
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color(0xFFEEEEEE), fontSize = 13.sp)
-            Text(subtitle, color = PsMuted, fontSize = 10.sp)
+            Text(title, color = Color(0xFFEEEEEE), fontSize = 13.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = PsMuted, fontSize = 10.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
         }
         trailing()
     }
@@ -505,7 +564,10 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onRoadmap: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(PsBg)) {
+    Column(
+        Modifier.fillMaxSize().background(PsPanel)
+            .statusBarsPadding().navigationBarsPadding().background(PsBg)
+    ) {
         AppTopBar("Settings", "ShwePhoto Pro", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
@@ -536,7 +598,7 @@ fun SettingsScreen(
             PsButton("Features / Roadmap") { onRoadmap() }
             Spacer(Modifier.height(18.dp))
             Text(
-                "ShwePhoto Pro (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
+                "ShwePhoto Pro v0.3.0 (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
                     "account မလိုပါ၊ ပုံတွေ ဖုန်းအပြင် မထွက်ပါ။\n" +
                     "Export: Pictures/ShwePhotoPro",
                 color = PsMuted, fontSize = 11.sp
@@ -548,8 +610,11 @@ fun SettingsScreen(
 
 @Composable
 fun RoadmapScreen(onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(PsBg)) {
-        AppTopBar("Features", "Phase 1 + 2 + 3 အပြည့်အစုံ", onBack = onBack)
+    Column(
+        Modifier.fillMaxSize().background(PsPanel)
+            .statusBarsPadding().navigationBarsPadding().background(PsBg)
+    ) {
+        AppTopBar("Features", "v0.3.0 · Phase 1 + 2 + 3 အပြည့်အစုံ", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
         ) {
@@ -593,6 +658,18 @@ fun RoadmapScreen(onBack: () -> Unit) {
                     "RAW/DNG: ဖုန်း decoder ထောက်ပံ့ရင် preview ဖွင့်",
                     "Stylus pressure: S Pen ဖိအားအလိုက် brush size/opacity",
                     "Brush preset · Recent colours"
+                )
+            )
+            RoadmapPhase(
+                "v0.3.0 — UI / Smoothness / Bug Fix ✓", done = true,
+                items = listOf(
+                    "Status bar overlap ပြင် · canvas က tool bar ပေါ် မကျော်",
+                    "Photoshop ပုံစံ thin slider · options bar scroll fade",
+                    "Brush overlay stroke (smooth) · preview composite မြန်",
+                    "Move/pinch gesture ခွဲ · centre snap guide",
+                    "Layer panel drag handle (collapse/half/full) · Fit/100%",
+                    "FG/BG swatch + Colour Picker (HSV/Hex/Recent)",
+                    "Histogram အသစ် · guides default ပိတ် · rename မှားဖွင့်တာ ပြင်"
                 )
             )
             Spacer(Modifier.height(10.dp))

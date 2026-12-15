@@ -26,14 +26,28 @@ import kotlin.math.sqrt
 class SelectionMask(val width: Int, val height: Int) {
     val data = ByteArray(width * height)
 
-    fun isEmpty(): Boolean = data.all { it == 0.toByte() }
+    // Cached queries: isEmpty()/bounds() were full-document scans called on
+    // every recomposition — now computed once per mutation.
+    private var cachedEmpty: Boolean? = true
+    private var cachedBounds: RectF? = null
+    private var boundsDirty = true
 
-    fun clear() = data.fill(0)
+    fun markDirty() { cachedEmpty = null; boundsDirty = true }
 
-    fun selectAll() = data.fill(255.toByte())
+    fun isEmpty(): Boolean {
+        cachedEmpty?.let { return it }
+        val empty = data.all { it == 0.toByte() }
+        cachedEmpty = empty
+        return empty
+    }
+
+    fun clear() { data.fill(0); cachedEmpty = true; boundsDirty = true }
+
+    fun selectAll() { data.fill(255.toByte()); cachedEmpty = false; boundsDirty = true }
 
     fun invert() {
         for (i in data.indices) data[i] = if (data[i] == 0.toByte()) 255.toByte() else 0
+        markDirty()
     }
 
     fun setRect(r: RectF) {
@@ -41,6 +55,7 @@ class SelectionMask(val width: Int, val height: Int) {
         val x0 = max(0, r.left.roundToInt()); val y0 = max(0, r.top.roundToInt())
         val x1 = min(width, r.right.roundToInt()); val y1 = min(height, r.bottom.roundToInt())
         for (y in y0 until y1) for (x in x0 until x1) data[y * width + x] = 255.toByte()
+        markDirty()
     }
 
     fun setPolygon(points: List<Pair<Float, Float>>) {
@@ -97,9 +112,11 @@ class SelectionMask(val width: Int, val height: Int) {
                 sum += (tmp[inY * width + x].toInt() and 0xFF) - (tmp[outY * width + x].toInt() and 0xFF)
             }
         }
+        markDirty()
     }
 
     fun bounds(): RectF? {
+        if (!boundsDirty) return cachedBounds
         var x0 = width; var y0 = height; var x1 = -1; var y1 = -1
         for (y in 0 until height) for (x in 0 until width) {
             if ((data[y * width + x].toInt() and 0xFF) > 127) {
@@ -107,7 +124,10 @@ class SelectionMask(val width: Int, val height: Int) {
                 if (x > x1) x1 = x; if (y > y1) y1 = y
             }
         }
-        return if (x1 < 0) null else RectF(x0.toFloat(), y0.toFloat(), x1 + 1f, y1 + 1f)
+        cachedBounds = if (x1 < 0) null
+            else RectF(x0.toFloat(), y0.toFloat(), x1 + 1f, y1 + 1f)
+        boundsDirty = false
+        return cachedBounds
     }
 
     /** Edge points for marching-ants style outline (sampled). */
@@ -153,6 +173,7 @@ class SelectionMask(val width: Int, val height: Int) {
             val pixels = IntArray(w * h)
             scaled.getPixels(pixels, 0, w, 0, 0, w, h)
             for (i in pixels.indices) m.data[i] = Color.red(pixels[i]).toByte()
+            m.markDirty()
             return m
         }
     }
@@ -204,6 +225,7 @@ fun magicWand(
             }
         }
     }
+    mask.markDirty()
     return mask
 }
 
@@ -218,16 +240,21 @@ fun quickSelectAdd(
     val r = radius.roundToInt().coerceIn(2, 300)
     val x0 = max(0, bx - r); val x1 = min(bmp.width - 1, bx + r)
     val y0 = max(0, by - r); val y1 = min(bmp.height - 1, by + r)
+    val rw = x1 - x0 + 1; val rh = y1 - y0 + 1
+    if (rw <= 0 || rh <= 0) return
+    val region = IntArray(rw * rh)
+    bmp.getPixels(region, 0, rw, x0, y0, rw, rh)
     for (y in y0..y1) for (x in x0..x1) {
         val ddx = x - bx; val ddy = y - by
         if (ddx * ddx + ddy * ddy > r * r) continue
-        if (colourDistance(bmp.getPixel(x, y), target) <= tolerance) {
+        if (colourDistance(region[(y - y0) * rw + (x - x0)], target) <= tolerance) {
             val dx = x + offsetX.roundToInt(); val dy = y + offsetY.roundToInt()
             if (dx in 0 until mask.width && dy in 0 until mask.height) {
                 mask.data[dy * mask.width + dx] = 255.toByte()
             }
         }
     }
+    mask.markDirty()
 }
 
 /** Fill / delete / copy the selected area of a raster layer. */
