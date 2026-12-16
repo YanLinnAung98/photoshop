@@ -321,7 +321,8 @@ fun OptionsBar(
                     if (hasTextLayer) {
                         MiniSlider("Size", textSize, 12f..400f,
                             "${textSize.roundToInt()}", Modifier.weight(1f),
-                            onStart = onTextSizeStart) { onTextSize(it) }
+                            onChange = { onTextSize(it) },
+                            onStart = onTextSizeStart)
                     } else {
                         Text("Canvas နှိပ်ပြီး စာသား ထည့်ပါ", color = PsMuted,
                             fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1,
@@ -482,7 +483,7 @@ fun OptionsBar(
 fun MiniSlider(
     label: String, value: Float, range: ClosedFloatingPointRange<Float>,
     display: String, modifier: Modifier = Modifier,
-    onStart: () -> Unit = {}, onChange: (Float) -> Unit
+    onChange: (Float) -> Unit, onStart: () -> Unit = {}
 ) {
     Column(modifier) {
         Row(Modifier.fillMaxWidth()) {
