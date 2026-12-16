@@ -1061,6 +1061,18 @@ fun EditorScreen(
                                         it.visible && it.type != LayerType.GROUP
                                     }?.id == layer.id
 
+                                fun moveLinkedOthers(sel: Layer, dx: Float, dy: Float) {
+                                    doc.layers.forEach { other ->
+                                        if (other.id != sel.id && !other.locked &&
+                                            ((sel.linked && other.linked) ||
+                                                (sel.type == LayerType.GROUP && other.groupId == sel.id))
+                                        ) {
+                                            other.offsetX += dx
+                                            other.offsetY += dy
+                                        }
+                                    }
+                                }
+
                                 fun beginStrokeIfNeeded() {
                                     if (strokeStarted) return
                                     val problem = when (tool) {
@@ -1086,6 +1098,101 @@ fun EditorScreen(
                                             else -> null
                                         }
                                         Tool.WARP -> rasterTargetProblem()
+                                        else -> null
+                                    }
+                                    if (problem != null) {
+                                        if (!hintShown) { hintShown = true; toast(problem) }
+                                        return
+                                    }
+                                    strokeStarted = true
+                                    when (tool) {
+                                        Tool.BRUSH -> history.push(doc, if (maskEdit) "Paint mask" else "Brush")
+                                        Tool.ERASER -> history.push(doc, "Eraser")
+                                        Tool.MOVE -> history.push(doc, "Move layer")
+                                        Tool.CLONE -> history.push(doc, if (healing) "Healing brush" else "Clone stamp")
+                                        Tool.WARP -> history.push(doc, "Liquify")
+                                        Tool.BGREMOVE -> history.push(doc, "Background refine")
+                                        else -> {}
+                                    }
+                                    val sel = doc.selected()
+                                    strokeSnapshot = sel?.bitmap
+                                        ?.copy(Bitmap.Config.ARGB_8888, true)
+                                    if (tool == Tool.LASSO && selectMode == SelectMode.QUICK) {
+                                        compositeSnapshot = doc.composite()
+                                        if (selMask == null || selMask!!.width != doc.width ||
+                                            selMask!!.height != doc.height
+                                        ) {
+                                            selMask = SelectionMask(doc.width, doc.height)
+                                        }
+                                    }
+                                    if (tool == Tool.BGREMOVE && bgOriginal == null) {
+                                        bgOriginal = sel?.bitmap
+                                            ?.copy(Bitmap.Config.ARGB_8888, true)
+                                    }
+                                    // Brush/eraser/mask paint into the overlay when
+                                    // the target is the top layer: zero recomposite
+                                    // per move, commit on stroke end.
+                                    if (tool == Tool.BRUSH || tool == Tool.ERASER) {
+                                        if (maskEdit && sel?.mask != null) {
+                                            beginOverlay(
+                                                sel, isMask = true, erase = false,
+                                                alpha = brushOpacity / 100f
+                                            )
+                                        } else {
+                                            val layer = ensurePaintLayer()
+                                            if (layer != null && isTopVisible(layer)) {
+                                                beginOverlay(
+                                                    layer, isMask = false,
+                                                    erase = tool == Tool.ERASER,
+                                                    alpha = brushOpacity * brushFlow / 10000f
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                var up = false
+                                while (!up) {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) { up = true; break }
+                                    if (pressed.size >= 2) {
+                                        // Two fingers: pinch zoom/pan ONLY. The tool
+                                        // never receives these moves.
+                                        val a = pressed[0].position
+                                        val b = pressed[1].position
+                                        val dist = hypot(a.x - b.x, a.y - b.y)
+                                        val centroid = Offset(
+                                            (a.x + b.x) / 2f, (a.y + b.y) / 2f
+                                        )
+                                        if (!pinching || pinchInitDist == 0f) {
+                                            pinching = true
+                                            pinchInitDist = dist
+                                            pinchInitZoom = zoom
+                                            pinchInitPan = pan
+                                            pinchInitCentroid = centroid
+                                        } else if (pinchInitDist > 0f) {
+                                            zoom = (pinchInitZoom * dist / pinchInitDist)
+                                                .coerceIn(0.1f, 8f)
+                                            pan = pinchInitPan + (centroid - pinchInitCentroid)
+                                        }
+                                        pressed.forEach { it.consume() }
+                                        continue
+                                    }
+                                    // After a pinch, ignore the remaining finger
+                                    // until everything lifts (no zoom/move drift).
+                                    if (pinching) {
+                                        pressed.forEach { it.consume() }
+                                        continue
+                                    }
+                                    val change = pressed[0]
+                                    val pos = change.position
+                                    val docPos = toDoc(pos)
+                                    moved += hypot(pos.x - lastPos.x, pos.y - lastPos.y)
+                                    if (brushCursor != null) brushCursor = pos
+                                    when (tool) {
+                                        Tool.HAND -> pan += pos - lastPos
+
                                         Tool.EYEDROPPER -> {
                                             brushCursor = pos
                                             val nowMs = System.currentTimeMillis()
@@ -1136,8 +1243,16 @@ fun EditorScreen(
                                                         moveLinkedOthers(sel, 0f, adj)
                                                     }
                                                     bumpThrottled(16)
-                                                } else if (!hintShown) {
-                                                    beginStrokeIfNeeded()
+                                                } else if (!hintShown && moved > 2f) {
+                                                    hintShown = true
+                                                    toast(
+                                                        if (sel == null)
+                                                            "Layer ရွေးမထားပါ — Layers မှာ ရွေးပါ၊ " +
+                                                                "ဒါမှမဟုတ် Auto-select ဖွင့်ပြီး layer ကို နှိပ်ပါ"
+                                                        else
+                                                            "\"${sel.name}\" lock ချထားပါတယ် — " +
+                                                                "lock ခလုတ် နှိပ်ပြီး ဖွင့်ပါ"
+                                                    )
                                                 }
                                             }
                                         }
