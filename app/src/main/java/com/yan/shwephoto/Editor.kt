@@ -137,7 +137,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-const val APP_VERSION = "v0.5.0"
+const val APP_VERSION = "v0.5.1"
 
 // Approved professional palette — neutral dark gray, blue accent only.
 val PsBg = Color(0xFF232323)
@@ -270,7 +270,7 @@ fun EditorScreen(
                         offsetX = (doc.width - placed.width) / 2f,
                         offsetY = (doc.height - placed.height) / 2f
                     )
-                    doc.layers.add(layer)
+                    doc.insertAboveSelected(layer)
                     selectLayer(layer.id)
                 }
             }

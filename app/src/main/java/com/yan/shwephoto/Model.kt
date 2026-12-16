@@ -260,6 +260,119 @@ class Document(
     fun groupOf(layer: Layer): Layer? =
         layer.groupId?.let { gid -> layers.firstOrNull { it.id == gid && it.type == LayerType.GROUP } }
 
+    fun childrenOf(group: Layer): List<Layer> =
+        if (group.type == LayerType.GROUP) layers.filter { it.groupId == group.id }
+        else emptyList()
+
+    /** Index span a layer occupies for reordering. A group block is its
+     *  children (below it in list order) plus the group row itself, so the
+     *  whole block always travels together and children can never be
+     *  stranded away from their group header. */
+    fun blockRange(layer: Layer): IntRange {
+        val idx = layers.indexOf(layer)
+        if (idx < 0) return IntRange.EMPTY
+        if (layer.type != LayerType.GROUP) return idx..idx
+        val childIdx = childrenOf(layer).map { layers.indexOf(it) }.filter { it >= 0 }
+        return (childIdx.minOrNull() ?: idx)..idx
+    }
+
+    /** Bounds that are correct for groups too (union of children), unlike
+     *  [Layer.bounds] which has no document reference. */
+    fun boundsOf(layer: Layer): RectF {
+        if (layer.type != LayerType.GROUP) return layer.bounds(width, height)
+        val kids = childrenOf(layer)
+        if (kids.isEmpty()) return RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val out = RectF(kids.first().bounds(width, height))
+        kids.drop(1).forEach { out.union(it.bounds(width, height)) }
+        return out
+    }
+
+    /** Insert a new layer directly above the selected one (Photoshop
+     *  convention), inheriting its group; top of stack if none selected. */
+    fun insertAboveSelected(layer: Layer) {
+        val sel = selected()
+        if (sel == null) { layers.add(layer); return }
+        if (sel.type != LayerType.GROUP) layer.groupId = sel.groupId
+        val at = (blockRange(sel).last + 1).coerceIn(0, layers.size)
+        layers.add(at, layer)
+    }
+
+    /** Move a layer (and its linked partners / group children) by a delta.
+     *  Locked partners stay put. Caller checks the layer itself is unlocked. */
+    fun moveLayerBy(layer: Layer, dx: Float, dy: Float) {
+        layer.offsetX += dx; layer.offsetY += dy
+        layers.forEach { other ->
+            if (other.id != layer.id && !other.locked &&
+                ((layer.linked && other.linked) ||
+                    (layer.type == LayerType.GROUP && other.groupId == layer.id))
+            ) {
+                other.offsetX += dx; other.offsetY += dy
+            }
+        }
+    }
+
+    /** After a reorder, make [layer]'s group membership match where it now
+     *  sits: inside a group's block span = member, outside = not. The group
+     *  header itself never becomes a child. */
+    fun normalizeGroupMembership(layer: Layer) {
+        if (layer.type == LayerType.GROUP) { layer.groupId = null; return }
+        val idx = layers.indexOf(layer)
+        if (idx < 0) return
+        val host = layers.firstOrNull { g ->
+            g.type == LayerType.GROUP && g.id != layer.id && run {
+                val others = childrenOf(g).filter { it.id != layer.id }
+                if (others.isEmpty()) false else {
+                    val lo = others.minOf { layers.indexOf(it) }
+                    val hi = layers.indexOf(g)
+                    idx in lo..hi
+                }
+            }
+        }
+        layer.groupId = host?.id
+    }
+
+    /** Swap [dragged] with its panel neighbour [neighbour] (block-aware):
+     *  dragging a group swaps the whole block; dragging past a group header
+     *  swaps past the whole block; dragging a child past a sibling swaps
+     *  singly and membership is re-derived from the new position, so a
+     *  child dragged out of its group leaves it and a layer dragged in
+     *  among children joins it. Returns false if nothing moved. */
+    fun swapWithNeighbour(dragged: Layer, neighbour: Layer): Boolean {
+        if (dragged.id == neighbour.id) return false
+        val dRange = blockRange(dragged)
+        val nRange = blockRange(neighbour)
+        if (dRange.isEmpty() || nRange.isEmpty()) return false
+        if (dRange.first <= nRange.last && nRange.first <= dRange.last) {
+            // Overlapping spans: only possible for a child vs its own group
+            // header — that is the child leaving the group upward, or a
+            // layer above dropping in. Handle as a single-layer move to just
+            // past the header.
+            if (neighbour.type == LayerType.GROUP && dragged.groupId == neighbour.id) {
+                layers.remove(dragged)
+                layers.add(layers.indexOf(neighbour) + 1, dragged)
+                dragged.groupId = null
+                return true
+            }
+            return false
+        }
+        val dBlock = layers.subList(dRange.first, dRange.last + 1).toList()
+        val nBlock = layers.subList(nRange.first, nRange.last + 1).toList()
+        val lo = min(dRange.first, nRange.first)
+        val hi = max(dRange.last, nRange.last)
+        // Anything between the two blocks (shouldn't happen for panel
+        // neighbours, but keep it intact if it does).
+        val between = if (hi - lo + 1 > dBlock.size + nBlock.size)
+            layers.subList(lo, hi + 1).filter { it !in dBlock && it !in nBlock }
+        else emptyList()
+        // The two blocks trade places; anything between them stays put.
+        val rebuilt = if (dRange.first < nRange.first)
+            nBlock + between + dBlock else dBlock + between + nBlock
+        layers.subList(lo, hi + 1).clear()
+        layers.addAll(lo, rebuilt)
+        normalizeGroupMembership(dragged)
+        return true
+    }
+
     /** Flatten visible layers honouring order, opacity, fill, blend, adjustments,
      *  masks, effects, transforms, groups and adjustment layers.
      *  [scale] < 1 renders a display-resolution preview (much cheaper while

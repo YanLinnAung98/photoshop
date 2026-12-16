@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +74,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -170,6 +175,7 @@ fun OptionsBar(
     onTextSizeStart: () -> Unit = {}, onTextSize: (Float) -> Unit = {},
     autoSelect: Boolean = true, onAutoSelect: (Boolean) -> Unit = {},
     onNudge: (Float, Float) -> Unit = { _, _ -> },
+    onCentreLayer: () -> Unit = {},
     brushSmoothing: Float = 35f, onBrushSmoothing: (Float) -> Unit = {},
     onZoom100: () -> Unit = {},
     onCancelCrop: () -> Unit = {},
@@ -207,6 +213,7 @@ fun OptionsBar(
                 }
                 Tool.MOVE -> {
                     SmallChip("Auto-select", active = autoSelect) { onAutoSelect(!autoSelect) }
+                    SmallChip("Centre") { onCentreLayer() }
                     SmallChip("←") { onNudge(-1f, 0f) }
                     SmallChip("→") { onNudge(1f, 0f) }
                     SmallChip("↑") { onNudge(0f, -1f) }
@@ -691,8 +698,19 @@ fun LayersPanel(
     onDeletePath: (SavedPath) -> Unit = {},
     hasSelection: Boolean = false,
     onDeselect: () -> Unit = {},
-    onHint: (String) -> Unit = {}
+    onHint: (String) -> Unit = {},
+    // v0.5.1 drag-to-reorder: start returns false if the layer cannot be
+    // dragged (locked); swap fires live as the finger crosses each row;
+    // end reports whether the order actually changed (history handling).
+    onReorderStart: (Layer) -> Boolean = { false },
+    // One panel step: +1 = dragged down one row, -1 = up one row.
+    // Returns false when already at the edge. The neighbour is resolved
+    // fresh by the caller so live swaps never use a stale list.
+    onReorderStep: (Layer, Int) -> Boolean = { _, _ -> false },
+    onReorderEnd: (Boolean) -> Unit = {}
 ) {
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var blendMenu by remember { mutableStateOf(false) }
     var fillExpanded by remember { mutableStateOf(false) }
     var addMenu by remember { mutableStateOf(false) }
@@ -900,12 +918,28 @@ fun LayersPanel(
             }
         }
         else LazyColumn(Modifier.weight(1f).fillMaxWidth().background(PsPanel)) {
-            items(visibleLayers, key = { it.id }) { layer ->
+            itemsIndexed(visibleLayers, key = { _, it -> it.id }) { _, layer ->
                 val isSel = layer.id == doc.selectedId
+                val isDragging = draggingId == layer.id
                 val indent = if (layer.groupId != null) 18.dp else 0.dp
                 Row(
                     Modifier.fillMaxWidth().height(50.dp)
-                        .background(if (isSel) PsSelected else PsPanel)
+                        .zIndex(if (isDragging) 2f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDragging) dragOffsetPx else 0f
+                            shadowElevation = if (isDragging) 12f else 0f
+                        }
+                        .background(
+                            when {
+                                isDragging -> Color(0xFF2E4A63)
+                                isSel -> PsSelected
+                                else -> PsPanel
+                            }
+                        )
+                        .border(
+                            if (isDragging) 1.dp else 0.dp,
+                            if (isDragging) PsBlue else Color.Transparent
+                        )
                         .clickable { onSelect(layer.id) }
                         .padding(start = indent, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1060,10 +1094,100 @@ fun LayersPanel(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                    // Drag handle (≡): press and drag vertically to reorder.
+                    // The handle consumes the gesture so list scrolling only
+                    // happens from the rest of the row. Locked layers cannot
+                    // be dragged (dimmed handle + one deduped hint).
+                    Box(
+                        Modifier.size(width = 36.dp, height = 50.dp)
+                            .pointerInput(layer.id, layer.locked) {
+                                if (layer.locked) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            onHint("\"${layer.name}\" lock ချထားပါတယ် — " +
+                                                "အစဉ်ပြောင်းဖို့ lock အရင်ဖွင့်ပါ")
+                                        },
+                                        onVerticalDrag = { change, _ -> change.consume() }
+                                    )
+                                } else {
+                                    var movedAny = false
+                                    var accum = 0f
+                                    // Long-press then drag: a plain vertical
+                                    // drag would fight LazyColumn scrolling.
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            if (onReorderStart(layer)) {
+                                                draggingId = layer.id
+                                                dragOffsetPx = 0f
+                                                accum = 0f
+                                                movedAny = false
+                                                onSelect(layer.id)
+                                            }
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            if (draggingId != layer.id) return@detectDragGesturesAfterLongPress
+                                            accum += dragAmount.y
+                                            val rowPx = 51.dp.toPx()
+                                            // Live swap as the finger crosses
+                                            // each row; other rows shift.
+                                            while (accum > rowPx / 2f) {
+                                                if (!onReorderStep(layer, +1)) {
+                                                    accum = rowPx / 2f; break
+                                                }
+                                                movedAny = true
+                                                accum -= rowPx
+                                            }
+                                            while (accum < -rowPx / 2f) {
+                                                if (!onReorderStep(layer, -1)) {
+                                                    accum = -rowPx / 2f; break
+                                                }
+                                                movedAny = true
+                                                accum += rowPx
+                                            }
+                                            dragOffsetPx = accum
+                                                .coerceIn(-rowPx, rowPx)
+                                        },
+                                        onDragEnd = {
+                                            if (draggingId == layer.id) {
+                                                draggingId = null
+                                                dragOffsetPx = 0f
+                                                onReorderEnd(movedAny)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            if (draggingId == layer.id) {
+                                                draggingId = null
+                                                dragOffsetPx = 0f
+                                                onReorderEnd(movedAny)
+                                            }
+                                        }
+                                    )
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.DragHandle, "Drag to reorder layer",
+                            tint = when {
+                                layer.locked -> Color(0xFF555555)
+                                isDragging -> PsBlue
+                                else -> Color(0xFF999999)
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF383838)))
             }
         }
+        Text(
+            "≡ ကို ဖိဆွဲပြီး layer အစဉ် ပြောင်းနိုင်ပါတယ်",
+            color = Color(0xFF888888), fontSize = 9.sp, lineHeight = 13.sp,
+            maxLines = 1, softWrap = false,
+            modifier = Modifier.fillMaxWidth().background(PsPanel)
+                .padding(horizontal = 12.dp, vertical = 3.dp)
+        )
         // Footer: ONE row of icons (v0.5.0). Long-press any icon for its
         // name. Add-menu holds Paint/Image/Text/Adjustment layer creation.
         Box(Modifier.fillMaxWidth().height(1.dp).background(PsLine))
@@ -1349,7 +1473,12 @@ fun PropertiesPanel(
     onSettingsChange: (AppSettings) -> Unit,
     onChanged: () -> Unit, onBeforeChange: () -> Unit,
     onRename: (Layer) -> Unit,
-    onCanvasTransformed: () -> Unit = {}
+    onCanvasTransformed: () -> Unit = {},
+    // v0.5.1: position actions go through the editor so group children /
+    // linked layers move together and locked layers are guarded.
+    onCentreLayer: () -> Unit = {},
+    onBringIntoCanvas: () -> Unit = {},
+    onMoveBy: (Float, Float) -> Unit = { _, _ -> }
 ) {
     val sel = doc.selected()
     Column(
@@ -1393,22 +1522,17 @@ fun PropertiesPanel(
             PsChip(if (sel.locked) "Unlock" else "Lock", active = sel.locked) {
                 sel.locked = !sel.locked; onChanged()
             }
-            PsChip("Centre") {
-                onBeforeChange()
-                val b = sel.bounds(doc.width, doc.height)
-                sel.offsetX += (doc.width - b.width()) / 2f - b.left
-                sel.offsetY += (doc.height - b.height()) / 2f - b.top
-                onChanged()
-            }
+            PsChip("Centre") { onCentreLayer() }
+            PsChip("Canvas ထဲ ပြန်သွင်း") { onBringIntoCanvas() }
         }
         Spacer(Modifier.height(10.dp))
         Text("Nudge (10 px)", color = PsMuted, fontSize = 10.sp)
         Spacer(Modifier.height(5.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            PsChip("←") { onBeforeChange(); sel.offsetX -= 10f; onChanged() }
-            PsChip("→") { onBeforeChange(); sel.offsetX += 10f; onChanged() }
-            PsChip("↑") { onBeforeChange(); sel.offsetY -= 10f; onChanged() }
-            PsChip("↓") { onBeforeChange(); sel.offsetY += 10f; onChanged() }
+            PsChip("←") { onMoveBy(-10f, 0f) }
+            PsChip("→") { onMoveBy(10f, 0f) }
+            PsChip("↑") { onMoveBy(0f, -10f) }
+            PsChip("↓") { onMoveBy(0f, 10f) }
         }
         Spacer(Modifier.height(10.dp))
         Text("Scale Layer", color = PsMuted, fontSize = 10.sp)
@@ -1467,8 +1591,11 @@ fun PropertiesPanel(
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             PsChip("Apply Transform", active = true) {
                 onBeforeChange()
-                posX.toFloatOrNull()?.let { sel.offsetX = it }
-                posY.toFloatOrNull()?.let { sel.offsetY = it }
+                // Position as a delta so group children / linked layers
+                // follow instead of being left behind.
+                val dx = (posX.toFloatOrNull() ?: sel.offsetX) - sel.offsetX
+                val dy = (posY.toFloatOrNull() ?: sel.offsetY) - sel.offsetY
+                if (dx != 0f || dy != 0f) doc.moveLayerBy(sel, dx, dy)
                 rot.toFloatOrNull()?.let { sel.rotation = it }
                 scl.toFloatOrNull()?.let {
                     val v = (it / 100f).coerceIn(0.05f, 8f)
@@ -1482,7 +1609,7 @@ fun PropertiesPanel(
                 onChanged()
             }
         }
-        val bnd = sel.bounds(doc.width, doc.height)
+        val bnd = doc.boundsOf(sel)
         Text("Size: ${bnd.width().roundToInt()} × ${bnd.height().roundToInt()} px · " +
             "Rotation ${sel.rotation.roundToInt()}° · Scale ${(sel.scaleX * 100).roundToInt()}%",
             color = PsMuted, fontSize = 10.sp)

@@ -215,3 +215,41 @@ was removed, secondary controls moved behind "More" / View menu / expand:
   outline is high-contrast black+white marching ants.
 - Opacity/Fill/option slider values sit clear of the track/thumb.
 - One APP_VERSION constant drives Home/Settings/Features version text.
+
+## v0.5.1 — move layers both ways (reorder + canvas Move)
+
+Yan asked whether he can move the layers he wants. Audit found: reordering
+was Up/Down buttons only (one row per tap, group children did not travel
+with their group, locked layers could be reordered), new layers always
+landed on top instead of above the selected layer, group bounds were the
+whole canvas (wrong snap/bounding box), Properties Centre/Nudge/X-Y left
+group children and linked layers behind, and a layer could be dragged
+completely off-canvas with no easy recovery. v0.5.1:
+
+- Drag-to-reorder: press-and-hold the ≡ handle on any layer row, then drag vertically
+  (long-press first so the drag never fights list scrolling);
+  the row follows the finger (highlight + shadow), neighbours shift live,
+  drop commits. One undo step per drag; selection stays on the dragged
+  layer. The handle consumes the gesture so list scrolling still works
+  from the rest of the row. Up/Down footer buttons remain as an alternative
+  and now use the same block-aware step.
+- Group-safe: dragging a group moves its children with it as one block;
+  dragging past a group header swaps past the whole block; dragging a
+  child out of its group removes it from the group; dragging a layer in
+  among a group's children joins that group. Group membership is always
+  re-derived from position, so it cannot corrupt.
+- Locked layers cannot be dragged or Up/Down-reordered (dimmed handle,
+  one deduped Burmese hint). Background can be reordered once unlocked.
+- Panel top row = topmost layer; composite/export/thumbnail order matches.
+  New paint/image/text/shape/adjustment layers insert directly above the
+  selected layer (inheriting its group); duplicate above the original.
+- Canvas Move: image/paint/text/shape layers, adjustment layers with a
+  mask (mask moves), groups (children move, union bounding box + centre
+  snap), and linked layers all move together; auto-select picks the
+  topmost unlocked visible layer; locked/no-mask-adjustment/empty-group
+  give one clear Burmese hint and push no history. Nudge arrows, Move
+  options "Centre" chip, Properties Centre / "Canvas ထဲ ပြန်သွင်း"
+  (bring into canvas) / Nudge / numeric X-Y all move children+linked too.
+  Dragging keeps at least 40px of the layer on-canvas so it cannot be lost.
+- Small Burmese hint in the Layers panel: "≡ ကို ဖိဆွဲပြီး layer အစဉ်
+  ပြောင်းနိုင်ပါတယ်".

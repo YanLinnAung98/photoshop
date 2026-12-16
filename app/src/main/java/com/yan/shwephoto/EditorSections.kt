@@ -643,20 +643,99 @@ class EditorState(initialDoc: Document) {
         return lockedHit
     }
 
+    /** Layers in panel order (topmost first), collapsed children hidden. */
+    fun visiblePanelLayers(): List<Layer> {
+        val collapsed = doc.layers
+            .filter { it.type == LayerType.GROUP && !it.groupExpanded }
+            .map { it.id }.toSet()
+        return doc.layers.asReversed()
+            .filter { !(it.groupId != null && it.groupId in collapsed) }
+    }
+
+    /** One drag/Up/Down reorder step in panel direction (+1 = down a row,
+     *  -1 = up a row). Block-aware via [Document.swapWithNeighbour]. */
+    fun reorderStep(layer: Layer, panelDir: Int): Boolean {
+        if (layer.locked) return false
+        val visible = visiblePanelLayers()
+        val cur = visible.indexOfFirst { it.id == layer.id }
+        if (cur < 0) return false
+        // A group dragging down first meets its own children in panel
+        // order; skip them so the block swaps with the first layer below
+        // the whole group instead of getting stuck on its first child.
+        var nIdx = cur + panelDir
+        while (layer.type == LayerType.GROUP &&
+            visible.getOrNull(nIdx)?.groupId == layer.id
+        ) nIdx += panelDir
+        val neighbour = visible.getOrNull(nIdx) ?: return false
+        val moved = doc.swapWithNeighbour(layer, neighbour)
+        if (moved) bump()
+        return moved
+    }
+
+    /** Why the selected layer cannot be moved on canvas, or null if it can. */
+    fun moveProblem(sel: Layer?): String? = when {
+        sel == null ->
+            "Layer ရွေးမထားပါ — Layers မှာ ရွေးပါ၊ ဒါမှမဟုတ် Auto-select ဖွင့်ပြီး layer ကို နှိပ်ပါ"
+        sel.locked -> "\"${sel.name}\" lock ချထားပါတယ် — lock ခလုတ် နှိပ်ပြီး ဖွင့်ပါ"
+        sel.type == LayerType.ADJUSTMENT && sel.mask == null ->
+            "Adjustment layer က mask မရှိရင် ရွှေ့စရာ မရှိပါ — mask ထည့်ရင် mask ကို ရွှေ့နိုင်ပါတယ်"
+        sel.type == LayerType.GROUP && doc.childrenOf(sel).isEmpty() ->
+            "Group ထဲမှာ layer မရှိသေးပါ — ရွှေ့စရာ မရှိပါ"
+        else -> null
+    }
+
+    fun centreSelectedLayer() {
+        val sel = doc.selected()
+        val problem = moveProblem(sel)
+        if (sel == null || problem != null) {
+            toast(problem ?: "Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"); return
+        }
+        history.push(doc, "Centre layer")
+        val b = doc.boundsOf(sel)
+        doc.moveLayerBy(
+            sel,
+            (doc.width - b.width()) / 2f - b.left,
+            (doc.height - b.height()) / 2f - b.top
+        )
+        bump()
+        toast("\"${sel.name}\" ကို canvas အလယ်မှာ ထားပြီးပါပြီ")
+    }
+
+    /** Recovery for a layer dragged (mostly) off-canvas: clamp it back in. */
+    fun bringSelectedIntoCanvas() {
+        val sel = doc.selected()
+        val problem = moveProblem(sel)
+        if (sel == null || problem != null) {
+            toast(problem ?: "Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"); return
+        }
+        val b = doc.boundsOf(sel)
+        val dx = when {
+            b.right < 40f -> 40f - b.right
+            b.left > doc.width - 40f -> (doc.width - 40f) - b.left
+            else -> 0f
+        }
+        val dy = when {
+            b.bottom < 40f -> 40f - b.bottom
+            b.top > doc.height - 40f -> (doc.height - 40f) - b.top
+            else -> 0f
+        }
+        if (dx == 0f && dy == 0f) {
+            toast("\"${sel.name}\" က canvas ထဲမှာ ရှိနေပါပြီ"); return
+        }
+        history.push(doc, "Bring layer into canvas")
+        doc.moveLayerBy(sel, dx, dy)
+        bump()
+        toast("\"${sel.name}\" ကို canvas ထဲ ပြန်သွင်းပြီးပါပြီ")
+    }
+
     fun nudgeSelected(dx: Float, dy: Float) {
         val sel = doc.selected()
-        if (sel == null) { toast("Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"); return }
-        if (sel.locked) { toast("\"${sel.name}\" lock ချထားပါတယ်"); return }
-        history.push(doc, "Nudge layer")
-        sel.offsetX += dx; sel.offsetY += dy
-        doc.layers.forEach { other ->
-            if (other.id != sel.id && !other.locked &&
-                ((sel.linked && other.linked) ||
-                    (sel.type == LayerType.GROUP && other.groupId == sel.id))
-            ) {
-                other.offsetX += dx; other.offsetY += dy
-            }
+        val problem = moveProblem(sel)
+        if (sel == null || problem != null) {
+            toast(problem ?: "Layer ရွေးမထားပါ — Layers မှာ အရင်ရွေးပါ"); return
         }
+        history.push(doc, "Nudge layer")
+        doc.moveLayerBy(sel, dx, dy)
         bump()
     }
 }
@@ -780,6 +859,7 @@ internal fun EditorOptionsSection(state: EditorState) {
             brushSmoothing = brushSmoothing, onBrushSmoothing = { brushSmoothing = it },
             autoSelect = autoSelect, onAutoSelect = { autoSelect = it },
             onNudge = { dx, dy -> nudgeSelected(dx, dy) },
+            onCentreLayer = { centreSelectedLayer() },
             zoom = zoom,
             onZoomIn = { zoom = (zoom * 1.25f).coerceAtMost(8f) },
             onZoomOut = { zoom = (zoom / 1.25f).coerceAtLeast(0.1f) },
@@ -1000,18 +1080,6 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         it.visible && it.type != LayerType.GROUP
                                     }?.id == layer.id
 
-                                fun moveLinkedOthers(sel: Layer, dx: Float, dy: Float) {
-                                    doc.layers.forEach { other ->
-                                        if (other.id != sel.id && !other.locked &&
-                                            ((sel.linked && other.linked) ||
-                                                (sel.type == LayerType.GROUP && other.groupId == sel.id))
-                                        ) {
-                                            other.offsetX += dx
-                                            other.offsetY += dy
-                                        }
-                                    }
-                                }
-
                                 fun beginStrokeIfNeeded() {
                                     if (strokeStarted) return
                                     val problem = when (tool) {
@@ -1160,38 +1228,51 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                                     }
                                                 }
                                                 val sel = doc.selected()
-                                                if (sel != null && !sel.locked) {
+                                                val problem = moveProblem(sel)
+                                                if (sel != null && problem == null) {
                                                     beginStrokeIfNeeded()
                                                     val dx = docPos.x - lastDoc.x
                                                     val dy = docPos.y - lastDoc.y
-                                                    sel.offsetX += dx
-                                                    sel.offsetY += dy
-                                                    moveLinkedOthers(sel, dx, dy)
-                                                    val b = sel.bounds(doc.width, doc.height)
+                                                    doc.moveLayerBy(sel, dx, dy)
+                                                    var b = doc.boundsOf(sel)
                                                     val snap = 14f / scale().coerceAtLeast(0.05f)
                                                     snapGuideX = abs(b.centerX() - doc.width / 2f) < snap
                                                     snapGuideY = abs(b.centerY() - doc.height / 2f) < snap
                                                     if (snapGuideX) {
-                                                        val adj = doc.width / 2f - b.centerX()
-                                                        sel.offsetX += adj
-                                                        moveLinkedOthers(sel, adj, 0f)
+                                                        doc.moveLayerBy(
+                                                            sel, doc.width / 2f - b.centerX(), 0f
+                                                        )
+                                                        b = doc.boundsOf(sel)
                                                     }
                                                     if (snapGuideY) {
-                                                        val adj = doc.height / 2f - b.centerY()
-                                                        sel.offsetY += adj
-                                                        moveLinkedOthers(sel, 0f, adj)
+                                                        doc.moveLayerBy(
+                                                            sel, 0f, doc.height / 2f - b.centerY()
+                                                        )
+                                                        b = doc.boundsOf(sel)
+                                                    }
+                                                    // Partially off-canvas is fine,
+                                                    // but never lose the layer:
+                                                    // keep at least 40px visible.
+                                                    val keep = 40f
+                                                    val clampX = when {
+                                                        b.right < keep -> keep - b.right
+                                                        b.left > doc.width - keep ->
+                                                            (doc.width - keep) - b.left
+                                                        else -> 0f
+                                                    }
+                                                    val clampY = when {
+                                                        b.bottom < keep -> keep - b.bottom
+                                                        b.top > doc.height - keep ->
+                                                            (doc.height - keep) - b.top
+                                                        else -> 0f
+                                                    }
+                                                    if (clampX != 0f || clampY != 0f) {
+                                                        doc.moveLayerBy(sel, clampX, clampY)
                                                     }
                                                     bumpThrottled(16)
                                                 } else if (!hintShown && moved > 2f) {
                                                     hintShown = true
-                                                    toast(
-                                                        if (sel == null)
-                                                            "Layer ရွေးမထားပါ — Layers မှာ ရွေးပါ၊ " +
-                                                                "ဒါမှမဟုတ် Auto-select ဖွင့်ပြီး layer ကို နှိပ်ပါ"
-                                                        else
-                                                            "\"${sel.name}\" lock ချထားပါတယ် — " +
-                                                                "lock ခလုတ် နှိပ်ပြီး ဖွင့်ပါ"
-                                                    )
+                                                    toast(problem ?: "Layer ရွေးမထားပါ")
                                                 }
                                             }
                                         }
@@ -1452,7 +1533,7 @@ internal fun EditorState.handleDragFinalise(moved: Float) {
                                                     shapeColor = fgColor.toArgb(),
                                                     shapeW = r.width(), shapeH = r.height()
                                                 )
-                                                doc.layers.add(layer)
+                                                doc.insertAboveSelected(layer)
                                                 selectLayer(layer.id, announce = true)
                                             }
                                             shapeRect = null
@@ -1531,7 +1612,7 @@ internal fun EditorState.handleCanvasTap(startPos: Offset, downTime: Long) {
                                                     textSize = max(24f, doc.width / 14f),
                                                     textColor = fgColor.toArgb()
                                                 )
-                                                doc.layers.add(layer)
+                                                doc.insertAboveSelected(layer)
                                                 selectLayer(layer.id)
                                             }
                                             showTextDialog = true
@@ -1780,9 +1861,10 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                             drawLine(PsBlue, Offset(cx, cy - 12f), Offset(cx, cy + 12f), 1.5f)
                         }
                     }
-                    // Selected layer bounding box + handles
+                    // Selected layer bounding box + handles (group = union
+                    // of children; follows the layer while moving)
                     doc.selected()?.let { sel ->
-                        val b = sel.bounds(doc.width, doc.height)
+                        val b = doc.boundsOf(sel)
                         val left = o.x + b.left * s; val top = o.y + b.top * s
                         val w = b.width() * s; val h = b.height() * s
                         drawRect(PsBlue, Offset(left, top), Size(w, h), style = Stroke(1.2f))
@@ -2038,7 +2120,7 @@ internal fun EditorLayersPanelSection(state: EditorState) {
                     onAddPaint = {
                         history.push(doc)
                         val layer = blankPaintLayer("Paint ${doc.layers.size + 1}", doc.width, doc.height)
-                        doc.layers.add(layer); selectLayer(layer.id)
+                        doc.insertAboveSelected(layer); selectLayer(layer.id)
                     },
                     onAddImage = { addImageLauncher?.launch("image/*") },
                     onAddText = {
@@ -2049,7 +2131,7 @@ internal fun EditorLayersPanelSection(state: EditorState) {
                             text = "စာသား", textSize = max(24f, doc.width / 14f),
                             textColor = fgColor.toArgb()
                         )
-                        doc.layers.add(layer); selectLayer(layer.id)
+                        doc.insertAboveSelected(layer); selectLayer(layer.id)
                         showTextDialog = true
                     },
                     onDuplicate = {
@@ -2096,17 +2178,34 @@ internal fun EditorLayersPanelSection(state: EditorState) {
                         }
                     },
                     onMove = { layer, dir ->
-                        val idx = doc.layers.indexOf(layer)
-                        val target = idx + dir
-                        if (idx >= 0 && target in doc.layers.indices) {
+                        // dir +1 = panel up, -1 = panel down. Same
+                        // block-aware step as drag-reorder.
+                        if (layer.locked) {
+                            toast("\"${layer.name}\" lock ချထားပါတယ် — " +
+                                "အစဉ်ပြောင်းဖို့ lock အရင်ဖွင့်ပါ")
+                        } else {
                             history.push(doc, "Reorder layer")
-                            doc.layers.removeAt(idx)
-                            doc.layers.add(target, layer)
-                            bump()
-                        } else toast(
-                            if (dir > 0) "အပေါ်ဆုံး layer ဖြစ်နေပါပြီ"
-                            else "အောက်ဆုံး layer ဖြစ်နေပါပြီ"
-                        )
+                            if (!reorderStep(layer, -dir)) {
+                                history.discardLastUndo()
+                                toast(
+                                    if (dir > 0) "အပေါ်ဆုံး layer ဖြစ်နေပါပြီ"
+                                    else "အောက်ဆုံး layer ဖြစ်နေပါပြီ"
+                                )
+                            }
+                        }
+                    },
+                    onReorderStart = { layer ->
+                        if (layer.locked) false else {
+                            // One history step for the whole drag.
+                            history.push(doc, "Reorder layer")
+                            true
+                        }
+                    },
+                    onReorderStep = { layer, panelDir ->
+                        reorderStep(layer, panelDir)
+                    },
+                    onReorderEnd = { movedAny ->
+                        if (!movedAny) history.discardLastUndo() else bump()
                     },
                     onRename = { renameTarget = it },
                     maskEdit = maskEdit,
@@ -2149,7 +2248,7 @@ internal fun EditorLayersPanelSection(state: EditorState) {
                             name = "Adjustment ${doc.layers.size + 1}",
                             type = LayerType.ADJUSTMENT
                         )
-                        doc.layers.add(layer); selectLayer(layer.id)
+                        doc.insertAboveSelected(layer); selectLayer(layer.id)
                         panel = Panel.ADJUST
                         bump()
                         toast("Adjustment layer — အောက်က layer အားလုံးကို သက်ရောက်ပါတယ်")
@@ -2313,7 +2412,10 @@ internal fun EditorBottomPanelSection(state: EditorState) {
                         clearSelectionMask(); cropRect = null
                         zoom = 1f; pan = Offset.Zero
                         doc.validateSelection(); bump()
-                    }
+                    },
+                    onCentreLayer = { centreSelectedLayer() },
+                    onBringIntoCanvas = { bringSelectedIntoCanvas() },
+                    onMoveBy = { dx, dy -> nudgeSelected(dx, dy) }
                 )
                 Panel.HISTORY -> Column(
                     Modifier.fillMaxSize().background(PsPanel).clipToBounds()
