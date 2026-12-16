@@ -900,7 +900,7 @@ private fun saveProjectLocked(context: Context, doc: Document): Boolean {
         }
         // Remove stale layer/mask/path files beyond current counts.
         dir.listFiles()?.forEach { f ->
-            val m = Regex("(layer|mask|path)_(\d+)\.png").matchEntire(f.name)
+            val m = Regex("""(layer|mask|path)_(\d+)\.png""").matchEntire(f.name)
             if (m != null) {
                 val idx = m.groupValues[2].toInt()
                 val limit = if (m.groupValues[1] == "path") doc.paths.size

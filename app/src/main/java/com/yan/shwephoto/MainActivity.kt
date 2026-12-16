@@ -547,9 +547,10 @@ fun RecentThumb(meta: ProjectMeta) {
         Modifier.size(width = 46.dp, height = 34.dp)
             .background(Color(0xFF333333)).border(1.dp, PsLine)
     ) {
-        if (bmp != null) {
+        val thumbBmp = bmp
+        if (thumbBmp != null) {
             Image(
-                bitmap = bmp.asImageBitmap(), contentDescription = meta.name,
+                bitmap = thumbBmp.asImageBitmap(), contentDescription = meta.name,
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
             )
         } else {
