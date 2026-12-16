@@ -137,6 +137,14 @@ Local: `./gradlew assembleDebug` (needs Android SDK 35 + network for AGP).
   healing is a blend approximation, PSD is basic layered PSD.
 
 
+## v0.4.1 — method-size refactor (no behaviour change)
+
+`EditorScreen` exceeded the JVM 64KB single-method bytecode limit
+(MethodTooLargeException). Editor state/logic moved into an `EditorState`
+holder and the UI split into section composables in `EditorSections.kt`
+(top bar, options, tool bar, canvas stage + gesture/draw handlers, dock,
+overlays, bottom panel, status bar, dialogs). Same UI, same features.
+
 ## v0.4.0 — collapsible bars, preview-only, selection fix, bug hunt
 
 - **Collapsible side tool bar + right dock**: chevron handle on each canvas
