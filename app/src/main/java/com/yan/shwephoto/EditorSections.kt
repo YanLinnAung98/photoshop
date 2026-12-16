@@ -16,13 +16,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -178,12 +175,12 @@ class EditorState(initialDoc: Document) {
     var pan by mutableStateOf(Offset.Zero)
     var canvasSize by mutableStateOf(IntSize.Zero)
 
-    var fgColor by mutableStateOf(Color.White)
-    var bgColor by mutableStateOf(Color.Black)
+    var fgColor by mutableStateOf(Color.Black)
+    var bgColor by mutableStateOf(Color.White)
     var pickerTarget by mutableIntStateOf(0) // 1=FG, 2=BG
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf<String?>(null)
-    var panelHeightDp by mutableFloatStateOf(292f)
+    var panelHeightDp by mutableFloatStateOf(300f)
     var brushCursor by mutableStateOf<Offset?>(null)
     var snapGuideX by mutableStateOf(false)
     var snapGuideY by mutableStateOf(false)
@@ -325,8 +322,16 @@ class EditorState(initialDoc: Document) {
             version++
         }
     }
-    /** In-app snackbar-style message (short, above the panel) instead of Toast. */
-    fun toast(msg: String) { message = msg }
+    private var lastToastMsg: String? = null
+    private var lastToastAt: Long = 0L
+    /** Single-slot in-app message. Identical messages are deduped for 3s so
+     *  repeated taps (e.g. on a locked layer) never spam/stack messages. */
+    fun toast(msg: String) {
+        val now = System.currentTimeMillis()
+        if (msg == lastToastMsg && now - lastToastAt < 3000L) return
+        lastToastMsg = msg; lastToastAt = now
+        message = msg
+    }
 
     /** Run a heavy op on Default with the busy indicator; always clears busy,
      *  even on failure, so the canvas can never stay blocked. */
@@ -610,6 +615,7 @@ class EditorState(initialDoc: Document) {
 
     /** Topmost visible layer whose content is under [docPos] (Move auto-select). */
     fun topLayerAt(docPos: Offset): Layer? {
+        var lockedHit: Layer? = null
         for (layer in doc.layers.asReversed()) {
             if (!layer.visible) continue
             if (layer.type == LayerType.GROUP || layer.type == LayerType.ADJUSTMENT) continue
@@ -628,9 +634,13 @@ class EditorState(initialDoc: Document) {
                     if (AndroidColor.alpha(bmp.getPixel(lx, ly)) < 16) continue
                 } catch (_: Exception) { }
             }
-            return layer
+            // Prefer the topmost UNLOCKED layer; a locked hit (e.g. the
+            // Background) is only returned if nothing unlocked is under the
+            // finger, so auto-select stops nagging about locked layers.
+            if (!layer.locked) return layer
+            if (lockedHit == null) lockedHit = layer
         }
-        return null
+        return lockedHit
     }
 
     fun nudgeSelected(dx: Float, dy: Float) {
@@ -701,6 +711,30 @@ internal fun EditorTopBarSection(state: EditorState) {
                 Icon(Icons.AutoMirrored.Filled.Redo, "Redo",
                     tint = if (history.canRedo && busy == null) PsText else Color(0xFF4D4D4D),
                     modifier = Modifier.size(20.dp))
+            }
+            var viewMenu by remember { mutableStateOf(false) }
+            Box {
+                Box(
+                    Modifier.size(40.dp).clickable { viewMenu = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Visibility, "View options", tint = PsText,
+                        modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text((if (settings.rulers) "✓ " else "    ") + "Rulers", fontSize = 12.sp) },
+                        onClick = { onSettingsChange(settings.copy(rulers = !settings.rulers)) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text((if (settings.guides) "✓ " else "    ") + "Guide lines", fontSize = 12.sp) },
+                        onClick = { onSettingsChange(settings.copy(guides = !settings.guides)) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text((if (settings.grid) "✓ " else "    ") + "Grid", fontSize = 12.sp) },
+                        onClick = { onSettingsChange(settings.copy(grid = !settings.grid)) }
+                    )
+                }
             }
             Box(
                 Modifier.size(40.dp).clickable { previewMode = true },
@@ -865,16 +899,13 @@ internal fun EditorOptionsSection(state: EditorState) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun EditorToolBarSection(state: EditorState, toolBarWidth: Dp) {
+internal fun EditorToolBarSection(state: EditorState) {
     with(state) {
             // Left tool bar (opaque, canvas can never draw over it).
             // Collapsible: width animates to 0, canvas takes the full width.
-            Box(
-                Modifier.width(toolBarWidth).fillMaxHeight()
-                    .background(Color(0xFF2E2E2E)).clipToBounds()
-            ) {
             Column(
-                Modifier.width(46.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
+                Modifier.width(44.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
+                    .clipToBounds()
             ) {
                 Column(
                     Modifier.weight(1f).verticalScroll(rememberScrollState())
@@ -882,7 +913,7 @@ internal fun EditorToolBarSection(state: EditorState, toolBarWidth: Dp) {
                     Tool.entries.forEach { t ->
                         val active = tool == t
                         Box(
-                            Modifier.fillMaxWidth().height(44.dp)
+                            Modifier.fillMaxWidth().height(42.dp)
                                 .background(if (active) Color(0xFF454545) else Color.Transparent)
                                 .combinedClickable(
                                     onClick = { tool = t },
@@ -926,7 +957,6 @@ internal fun EditorToolBarSection(state: EditorState, toolBarWidth: Dp) {
                             }
                     )
                 }
-            }
             }
     }
 }
@@ -1126,7 +1156,7 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                                     if (hit != null &&
                                                         hit.id != doc.selectedId
                                                     ) {
-                                                        selectLayer(hit.id, announce = true)
+                                                        selectLayer(hit.id)
                                                     }
                                                 }
                                                 val sel = doc.selected()
@@ -1246,7 +1276,7 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         Tool.LASSO -> {
                                             when (selectMode) {
                                                 SelectMode.LASSO -> {
-                                                    lassoPoints = lassoPoints + (docPos.x to docPos.y)
+                                                    lassoPoints = lassoPoints + (docPos.x.coerceIn(0f, doc.width.toFloat()) to docPos.y.coerceIn(0f, doc.height.toFloat()))
                                                 }
                                                 SelectMode.QUICK -> {
                                                     beginStrokeIfNeeded()
@@ -1308,8 +1338,10 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         }
                                         Tool.SHAPE -> {
                                             shapeRect = RectF(
-                                                min(startDoc.x, docPos.x), min(startDoc.y, docPos.y),
-                                                max(startDoc.x, docPos.x), max(startDoc.y, docPos.y)
+                                                min(startDoc.x, docPos.x).coerceIn(0f, doc.width.toFloat()),
+                                                min(startDoc.y, docPos.y).coerceIn(0f, doc.height.toFloat()),
+                                                max(startDoc.x, docPos.x).coerceIn(0f, doc.width.toFloat()),
+                                                max(startDoc.y, docPos.y).coerceIn(0f, doc.height.toFloat())
                                             )
                                         }
                                         Tool.BGREMOVE -> {
@@ -1328,8 +1360,10 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         }
                                         Tool.MARQUEE -> {
                                             selection = RectF(
-                                                min(startDoc.x, docPos.x), min(startDoc.y, docPos.y),
-                                                max(startDoc.x, docPos.x), max(startDoc.y, docPos.y)
+                                                min(startDoc.x, docPos.x).coerceIn(0f, doc.width.toFloat()),
+                                                min(startDoc.y, docPos.y).coerceIn(0f, doc.height.toFloat()),
+                                                max(startDoc.x, docPos.x).coerceIn(0f, doc.width.toFloat()),
+                                                max(startDoc.y, docPos.y).coerceIn(0f, doc.height.toFloat())
                                             )
                                         }
                                         Tool.CROP -> {
@@ -1442,7 +1476,7 @@ internal fun EditorState.handleCanvasTap(startPos: Offset, downTime: Long) {
                                             if (autoSelect) {
                                                 val hit = topLayerAt(docPos)
                                                 if (hit != null) {
-                                                    selectLayer(hit.id, announce = true)
+                                                    selectLayer(hit.id)
                                                 } else if (doc.selected() != null) {
                                                     deselectLayer()
                                                 } else {
@@ -1689,6 +1723,12 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                     val activeRect = if (tool == Tool.CROP) cropRect else selection
                     activeRect?.let { r ->
                         drawRect(
+                            Color.Black,
+                            topLeft = Offset(o.x + r.left * s, o.y + r.top * s),
+                            size = Size(r.width() * s, r.height() * s),
+                            style = Stroke(3f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+                        )
+                        drawRect(
                             Color.White,
                             topLeft = Offset(o.x + r.left * s, o.y + r.top * s),
                             size = Size(r.width() * s, r.height() * s),
@@ -1697,7 +1737,14 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                     }
                     // Selection marching-ants outline
                     if (selectionEdges.isNotEmpty()) {
+                        // High-contrast marching ants: black underlay + white
+                        // core, visible on white and dark artwork alike.
                         selectionEdges.forEach { (ex, ey) ->
+                            drawRect(
+                                Color.Black,
+                                Offset(o.x + ex * s - 2f, o.y + ey * s - 2f),
+                                Size(4.5f, 4.5f)
+                            )
                             drawRect(
                                 Color.White,
                                 Offset(o.x + ex * s - 1f, o.y + ey * s - 1f),
@@ -1709,11 +1756,12 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                     if (lassoPoints.size > 1) {
                         for (i in 1 until lassoPoints.size) {
                             val a = lassoPoints[i - 1]; val b = lassoPoints[i]
-                            drawLine(
-                                Color.White,
-                                Offset(o.x + a.first * s, o.y + a.second * s),
-                                Offset(o.x + b.first * s, o.y + b.second * s), 1.5f
-                            )
+                            val ax = o.x + a.first.coerceIn(0f, doc.width.toFloat()) * s
+                            val ay = o.y + a.second.coerceIn(0f, doc.height.toFloat()) * s
+                            val bx = o.x + b.first.coerceIn(0f, doc.width.toFloat()) * s
+                            val by = o.y + b.second.coerceIn(0f, doc.height.toFloat()) * s
+                            drawLine(Color.Black, Offset(ax, ay), Offset(bx, by), 3f)
+                            drawLine(Color.White, Offset(ax, ay), Offset(bx, by), 1.5f)
                         }
                     }
                     shapeRect?.let { r ->
@@ -1803,15 +1851,12 @@ internal fun RowScope.CanvasStageSection(state: EditorState) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun EditorDockSection(state: EditorState, dockWidth: Dp) {
+internal fun EditorDockSection(state: EditorState) {
     with(state) {
             // Right panel dock (opaque, 40dp touch targets), collapsible too.
-            Box(
-                Modifier.width(dockWidth).fillMaxHeight()
-                    .background(Color(0xFF2E2E2E)).clipToBounds()
-            ) {
             Column(
-                Modifier.width(44.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
+                Modifier.width(40.dp).fillMaxHeight().background(Color(0xFF2E2E2E))
+                    .clipToBounds()
                     .padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1822,7 +1867,7 @@ internal fun EditorDockSection(state: EditorState, dockWidth: Dp) {
                     Panel.HISTORY to Icons.Filled.History
                 ).forEach { (p, icon) ->
                     Box(
-                        Modifier.size(40.dp)
+                        Modifier.size(36.dp)
                             .background(
                                 if (panel == p) Color(0xFF454545) else Color.Transparent,
                                 RoundedCornerShape(6.dp)
@@ -1830,7 +1875,7 @@ internal fun EditorDockSection(state: EditorState, dockWidth: Dp) {
                             .combinedClickable(
                                 onClick = {
                                     panel = p
-                                    if (panelHeightDp < 100f) panelHeightDp = 292f
+                                    if (panelHeightDp < 100f) panelHeightDp = 300f
                                 },
                                 onLongClick = {
                                     toast(
@@ -1852,91 +1897,47 @@ internal fun EditorDockSection(state: EditorState, dockWidth: Dp) {
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            }
     }
 }
 
 @Composable
 internal fun BoxScope.EditorWorkspaceOverlaysSection(state: EditorState) {
     with(state) {
-        // Collapse/expand handles on the canvas edges (tap or swipe).
+        // Collapse/expand handles: TAP only (swipe-collapse removed in
+        // v0.5.0 — it fought with other gestures and could blank the
+        // workspace). Small, at the canvas edges, clipped to the stage.
         Box(
-            Modifier.align(Alignment.CenterStart).width(22.dp).height(76.dp)
+            Modifier.align(Alignment.CenterStart).width(20.dp).height(64.dp)
                 .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
-                .background(Color(0xE6333333))
+                .background(Color(0xCC333333))
                 .border(1.dp, PsLine, RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
-                .pointerInput(toolBarVisible) {
-                    var total = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f },
-                        onDragEnd = {
-                            if (total < -24f) toolBarVisible = false
-                            else if (total > 24f) toolBarVisible = true
-                        }
-                    ) { change, dragAmount ->
-                        total += dragAmount
-                        change.consume()
-                    }
-                }
                 .clickable { toolBarVisible = !toolBarVisible },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 if (toolBarVisible) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight,
                 if (toolBarVisible) "Hide tool bar" else "Show tool bar",
-                tint = PsBlue, modifier = Modifier.size(18.dp)
+                tint = PsBlue, modifier = Modifier.size(16.dp)
             )
         }
         Box(
-            Modifier.align(Alignment.CenterEnd).width(22.dp).height(76.dp)
+            Modifier.align(Alignment.CenterEnd).width(20.dp).height(64.dp)
                 .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                .background(Color(0xE6333333))
+                .background(Color(0xCC333333))
                 .border(1.dp, PsLine, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                .pointerInput(dockVisible) {
-                    var total = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f },
-                        onDragEnd = {
-                            if (total > 24f) dockVisible = false
-                            else if (total < -24f) dockVisible = true
-                        }
-                    ) { change, dragAmount ->
-                        total += dragAmount
-                        change.consume()
-                    }
-                }
                 .clickable { dockVisible = !dockVisible },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 if (dockVisible) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft,
                 if (dockVisible) "Hide panel dock" else "Show panel dock",
-                tint = PsBlue, modifier = Modifier.size(18.dp)
+                tint = PsBlue, modifier = Modifier.size(16.dp)
             )
         }
-        // Selection status chip
-        if (selMask?.isEmpty() == false) {
-            Row(
-                Modifier.align(Alignment.TopStart)
-                    .padding(start = if (toolBarVisible) 54.dp else 30.dp, top = 8.dp)
-                    .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
-                    .border(1.dp, PsLine, RoundedCornerShape(14.dp))
-                    .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("Selection active", color = PsText, fontSize = 10.sp, maxLines = 1)
-                Box(
-                    Modifier.clip(RoundedCornerShape(10.dp)).background(PsSelected)
-                        .clickable { selMask = null; selection = null; selVersion++ }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) { Text("Deselect", color = Color.White, fontSize = 10.sp) }
-            }
-        }
+        // Mask Edit indicator (only while editing a mask).
         if (maskEdit) {
             Row(
-                Modifier.align(Alignment.TopEnd)
-                    .padding(end = if (dockVisible) 52.dp else 30.dp, top = 8.dp)
+                Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                     .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
                     .border(1.dp, PsBlue, RoundedCornerShape(14.dp))
                     .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
@@ -1951,105 +1952,23 @@ internal fun BoxScope.EditorWorkspaceOverlaysSection(state: EditorState) {
                 ) { Text("Done", color = PsText, fontSize = 10.sp) }
             }
         }
-
-        // Selected-layer chip: always shows what is selected + how to unselect.
-        Row(
-            Modifier.align(Alignment.BottomStart)
-                .padding(start = if (toolBarVisible) 54.dp else 30.dp, bottom = 8.dp)
-                .clip(RoundedCornerShape(14.dp)).background(Color(0xE62B2B2B))
-                .border(1.dp, if (doc.selected() != null) PsBlue else PsLine,
-                    RoundedCornerShape(14.dp))
-                .clickable {
-                    panel = Panel.LAYERS
-                    if (panelHeightDp < 100f) panelHeightDp = 292f
-                }
-                .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                doc.selected()?.let { "✓ ${it.name}" }
-                    ?: "Layer ရွေးမထားပါ — နှိပ်ပြီး ရွေးပါ",
-                color = if (doc.selected() != null) Color.White else PsMuted,
-                fontSize = 10.sp, maxLines = 1, softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 170.dp)
-            )
-            if (doc.selected() != null) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape).background(PsSelected)
-                        .clickable { deselectLayer() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Close, "Deselect layer", tint = Color.White,
-                        modifier = Modifier.size(15.dp))
-                }
-            }
-        }
-        // Floating selection action bar
+        // ONE floating action bar: selection actions (the only selection
+        // Deselect in the workspace, labelled "Selection ✕").
         if (selMask?.isEmpty() == false) {
             Row(
                 Modifier.align(Alignment.BottomCenter)
-                    .padding(start = 30.dp, end = 30.dp, bottom = 52.dp)
+                    .padding(start = 24.dp, end = 24.dp, bottom = 10.dp)
                     .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
                     .border(1.dp, PsLine, RoundedCornerShape(18.dp))
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PsChip("Fill") { fillSelection() }
                 PsChip("Delete") { deleteSelectionPixels() }
-                PsChip("Copy to Layer") { copySelectionToLayer() }
+                PsChip("Copy") { copySelectionToLayer() }
                 PsChip("Invert") { invertSelection() }
-                PsChip("Deselect", active = true) { clearSelectionMask() }
-            }
-        }
-        // Floating Crop Apply/Cancel bar
-        if (tool == Tool.CROP && cropRect != null) {
-            Row(
-                Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = 52.dp)
-                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
-                    .border(1.dp, PsBlue, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PsChip("✓ Apply Crop", active = true) { applyCropNow() }
-                PsChip("✕ Cancel") { cropRect = null }
-            }
-        }
-        // Floating Transform Apply/Cancel bar
-        if (tool == Tool.TRANSFORM && transformOrig != null) {
-            Row(
-                Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = 52.dp)
-                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
-                    .border(1.dp, PsBlue, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PsChip("✓ Apply", active = true) { applyTransformSession() }
-                PsChip("✕ Cancel") { cancelTransformSession() }
-                PsChip("Reset") { resetTransformSession() }
-            }
-        }
-        // Floating Warp Apply/Cancel bar
-        if (tool == Tool.WARP && (warpBulge != 0f || warpTwist != 0f)) {
-            Row(
-                Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = 52.dp)
-                    .clip(RoundedCornerShape(18.dp)).background(Color(0xF02B2B2B))
-                    .border(1.dp, PsBlue, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("Warp preview slider", color = PsMuted, fontSize = 10.sp,
-                    maxLines = 1, softWrap = false)
-                PsChip("Reset") { warpBulge = 0f; warpTwist = 0f }
+                PsChip("Selection ✕", active = true) { clearSelectionMask() }
             }
         }
         // Busy indicator for heavy background operations
@@ -2072,11 +1991,11 @@ internal fun BoxScope.EditorWorkspaceOverlaysSection(state: EditorState) {
                 Text(label, color = PsText, fontSize = 12.sp)
             }
         }
-        // Snackbar-style message, above the bottom panel
+        // Single-slot message (deduped in toast()), above the action bar.
         message?.let { msg ->
             Box(
                 Modifier.align(Alignment.BottomCenter)
-                    .padding(start = 30.dp, end = 30.dp, bottom = 104.dp)
+                    .padding(start = 24.dp, end = 24.dp, bottom = 62.dp)
                     .clip(RoundedCornerShape(8.dp)).background(Color(0xF2383838))
                     .border(1.dp, PsLine, RoundedCornerShape(8.dp))
                     .padding(horizontal = 14.dp, vertical = 9.dp)
@@ -2088,15 +2007,15 @@ internal fun BoxScope.EditorWorkspaceOverlaysSection(state: EditorState) {
 }
 
 @Composable
-internal fun ColumnScope.EditorWorkspaceSection(
-    state: EditorState, toolBarWidth: Dp, dockWidth: Dp
-) {
+internal fun ColumnScope.EditorWorkspaceSection(state: EditorState) {
         // ---- Workspace ------------------------------------------------------
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+        // Fixed-width bars shown/hidden instantly (no animated width, no
+        // swipe-collapse): the workspace can never vanish or jump (v0.5.0).
+        Box(Modifier.weight(1f).fillMaxWidth().background(PsStage).clipToBounds()) {
         Row(Modifier.fillMaxSize()) {
-            EditorToolBarSection(state, toolBarWidth)
+            if (state.toolBarVisible) EditorToolBarSection(state)
             CanvasStageSection(state)
-            EditorDockSection(state, dockWidth)
+            if (state.dockVisible) EditorDockSection(state)
         }
         EditorWorkspaceOverlaysSection(state)
         }
@@ -2325,22 +2244,22 @@ internal fun EditorBottomPanelSection(state: EditorState) {
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                panelHeightDp = listOf(36f, 190f, 292f, 430f)
+                                panelHeightDp = listOf(36f, 220f, 300f, 400f)
                                     .minByOrNull { kotlin.math.abs(it - panelHeightDp) }
-                                    ?: 292f
+                                    ?: 300f
                             }
                         ) { change, dragAmount ->
                             panelHeightDp = (panelHeightDp - dragAmount / density)
-                                .coerceIn(36f, 460f)
+                                .coerceIn(36f, 420f)
                             change.consume()
                         }
                     }
                     .clickable {
                         panelHeightDp = when {
-                            panelHeightDp < 100f -> 292f
-                            panelHeightDp < 240f -> 292f
-                            panelHeightDp < 360f -> 430f
-                            else -> 190f
+                            panelHeightDp < 100f -> 300f
+                            panelHeightDp < 260f -> 300f
+                            panelHeightDp < 350f -> 400f
+                            else -> 220f
                         }
                     },
                 verticalAlignment = Alignment.CenterVertically,
@@ -2479,28 +2398,26 @@ internal fun EditorBottomPanelSection(state: EditorState) {
 @Composable
 internal fun EditorStatusBarSection(state: EditorState) {
     with(state) {
-        // ---- Status bar -----------------------------------------------------
+        // ---- Slim status line: zoom + Fit/100% + doc info, one row --------
         Row(
-            Modifier.fillMaxWidth().background(PsPanel2)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().height(28.dp).background(PsPanel2)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF242424))
-                    .border(1.dp, PsLine, RoundedCornerShape(4.dp))
-                    .clickable { zoom = 1f; pan = Offset.Zero }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-            ) {
-                Text("${(zoom * 100).roundToInt()}%", color = Color.White,
-                    fontSize = 11.sp, maxLines = 1, softWrap = false)
-            }
-            PsChip("Fit") { zoom = 1f; pan = Offset.Zero }
-            PsChip("100%") {
-                val fit = fitScale()
-                if (fit > 0f) zoom = (1f / fit).coerceIn(0.1f, 8f)
-                pan = Offset.Zero
-            }
+            Text("${(zoom * 100).roundToInt()}%", color = Color.White, fontSize = 11.sp,
+                maxLines = 1, softWrap = false,
+                modifier = Modifier.clickable { zoom = 1f; pan = Offset.Zero }
+                    .padding(vertical = 4.dp))
+            Text("Fit", color = PsBlue, fontSize = 11.sp, maxLines = 1, softWrap = false,
+                modifier = Modifier.clickable { zoom = 1f; pan = Offset.Zero }
+                    .padding(vertical = 4.dp))
+            Text("100%", color = PsBlue, fontSize = 11.sp, maxLines = 1, softWrap = false,
+                modifier = Modifier.clickable {
+                    val fit = fitScale()
+                    if (fit > 0f) zoom = (1f / fit).coerceIn(0.1f, 8f)
+                    pan = Offset.Zero
+                }.padding(vertical = 4.dp))
             Text(
                 "${doc.width} × ${doc.height} px · RGB/8",
                 color = PsMuted, fontSize = 10.sp, maxLines = 1, softWrap = false,

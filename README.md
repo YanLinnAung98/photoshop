@@ -178,3 +178,40 @@ overlays, bottom panel, status bar, dialogs). Same UI, same features.
   background ops (busy could also stick forever on failure), no Back-button
   handling, dialog state written during composition, stale selection after
   undo/canvas transforms, process-death restore of the open document.
+
+## v0.5.0 — simpler UI + video bug fixes
+
+Yan's v0.4.1 phone-test video showed a cluttered workspace and bugs.
+v0.5.0 simplifies the chrome and fixes every observed issue; no feature
+was removed, secondary controls moved behind "More" / View menu / expand:
+
+- Options bar: no horizontal scroll. One tidy row of essentials per tool,
+  secondary controls behind a "More" toggle (second row). Colour swatch
+  rows removed (FG/BG swatches + Colour picker already exist).
+  Rulers/Guides/Grid moved to the top-bar View (eye) menu.
+- Removed redundant chips: no "Selection active" chip, no selected-layer
+  chip, no floating Crop/Transform/Warp bars (Apply/Cancel live in the
+  options bar). Exactly two deselect buttons remain, clearly labelled
+  "Selection ✕" (floating selection bar) and "Layer ✕" (Layers header).
+- Layers panel compact: Blend + Opacity in one row, Fill behind a ▾
+  expand chevron, one footer icon row (Add menu = Paint/Image/Text/
+  Adjustment, Duplicate/Up/Down/Rename/Link/fx/Mask/Group/Delete;
+  long-press an icon for its name). Panel structure is stable when
+  selection clears (controls disable, rows never vanish/jump), and the
+  default height shows at least 3 layer rows.
+- Slim one-line status bar (zoom %, Fit, 100%, size, memory).
+  Toolbar 44dp, dock 40dp; canvas gets the reclaimed space.
+- Blank-workspace fix: bar widths are fixed and toggled instantly by
+  tapping the edge chevrons (animated widths + swipe-collapse removed,
+  they fought other gestures and could leave the workspace blank/jumping).
+  Editor opens with toolbar visible, panel at default height, canvas fitted.
+- Home/layer rows: opaque fixed-height rows (no ghost/overlap scrolling).
+- Messages deduped (same message max once per 3s, single slot).
+- Move auto-select prefers the topmost unlocked layer; locked Background
+  no longer nags repeatedly.
+- Default FG black / BG white (Photoshop standard) — brush visible on
+  white canvas.
+- Lasso/marquee/shape drawing clipped to document bounds; selection
+  outline is high-contrast black+white marching ants.
+- Opacity/Fill/option slider values sit clear of the track/thumb.
+- One APP_VERSION constant drives Home/Settings/Features version text.

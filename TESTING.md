@@ -142,3 +142,18 @@
 - [ ] Layer duplicate လုပ်ရင် မူရင်း အပေါ်တည့်တည့်မှာ ပေါ်လား
 - [ ] Back နှိပ်ရင်: Mask Edit → ပိတ်၊ Selection → ဖြုတ်၊ နောက်မှ Home ပြန်လား
 - [ ] App ကို task list ကနေ ပိတ်ပြီး ပြန်ဖွင့်ရင် project ပြန်ပေါ်လား (Recent ထဲမှာ)
+
+## v0.5.0 စမ်းရန် (UI ရိုးရှင်း + bug ပြင်)
+
+- [ ] Editor ဖွင့်တာနဲ့ tool bar + canvas + Layers panel တန်းပေါ်လား (blank မဖြစ်ရ)
+- [ ] Options bar scroll မလုပ်ရဘဲ tool တစ်ခုကို တစ်တန်းပဲ ပေါ်လား၊ "More ▾" နှိပ်မှ နောက်တစ်တန်း ပေါ်လား
+- [ ] အပေါ် မျက်လုံး (View) ခလုတ်ထဲမှာ Rulers / Guides / Grid ဖွင့်/ပိတ် ရလား
+- [ ] Selection လုပ်ရင် အောက်ခြေ action bar တစ်ခုပဲ ပေါ်ပြီး "Selection ✕" နဲ့ ဖြုတ်ရလား
+- [ ] Layer ရွေးရင် Layers header မှာ "Layer ✕" ပေါ်ပြီး ဖြုတ်ရလား၊ panel မခုန်ဘူးလား
+- [ ] Layers panel: Blend+Opacity တစ်တန်း၊ ▾ နှိပ်မှ Fill ပေါ်၊ footer icon တစ်တန်း (icon ကြာကြာဖိရင် အမည် ပေါ်)
+- [ ] + ခလုတ်ထဲမှာ Paint / Image / Text / Adjustment layer ထည့်ရလား
+- [ ] ဘေး မြှားခလုတ် နှိပ်ရင် tool bar/dock သိမ်း/ထုတ် ချောချောဖြစ်လား၊ canvas မပျောက်ဘူးလား
+- [ ] Brush default အမည်း ဖြစ်ပြီး အဖြူ canvas ပေါ် မြင်ရလား
+- [ ] Locked Background ကို Move နဲ့ နှိပ်ရင် message ထပ်ခါထပ်ခါ မပေါ်ဘူးလား
+- [ ] Lasso ဆွဲရင် document အပြင် မထွက်ဘဲ selection outline ရှင်းရှင်း မြင်ရလား
+- [ ] Home scroll လုပ်ရင် စာသားတွေ မထပ်ဘူးလား၊ version v0.5.0 ပြလား

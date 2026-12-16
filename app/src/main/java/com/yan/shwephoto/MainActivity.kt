@@ -322,7 +322,7 @@ fun HomeScreen(
         Modifier.fillMaxSize().background(PsPanel)
             .statusBarsPadding().navigationBarsPadding().background(PsBg)
     ) {
-        AppTopBar("ShwePhoto Pro", "v0.4.0 · Home · Offline · No account") {
+        AppTopBar("ShwePhoto Pro", "$APP_VERSION · Home · Offline · No account") {
             Box(
                 Modifier.size(40.dp).clickable { onSettings() },
                 contentAlignment = Alignment.Center
@@ -331,7 +331,8 @@ fun HomeScreen(
                     modifier = Modifier.size(21.dp))
             }
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().background(PsBg)
+                .verticalScroll(rememberScrollState())) {
             Text("New Document", color = Color.White, fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 14.dp, top = 14.dp, bottom = 6.dp))
@@ -446,9 +447,10 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "v0.4.0 · Phase 1+2+3 အပြည့်အစုံ · Internet မလို · Generative Fill မပါ",
+                "$APP_VERSION · UI ရိုးရှင်း + bug ပြင် · Internet မလို · Generative Fill မပါ",
                 color = Color(0xFF777777), fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 14.dp)
+                modifier = Modifier.padding(start = 14.dp, end = 20.dp),
+                lineHeight = 15.sp
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -569,7 +571,8 @@ fun HomeRow(
     onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().height(56.dp).clickable { onClick() }
+        Modifier.fillMaxWidth().height(56.dp).background(PsBg)
+            .clickable { onClick() }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -627,7 +630,7 @@ fun SettingsScreen(
             PsButton("Features / Roadmap") { onRoadmap() }
             Spacer(Modifier.height(18.dp))
             Text(
-                "ShwePhoto Pro v0.4.0 (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
+                "ShwePhoto Pro $APP_VERSION (Phase 1+2+3)\nOffline editor — internet permission မပါပါ၊ " +
                     "account မလိုပါ၊ ပုံတွေ ဖုန်းအပြင် မထွက်ပါ။\n" +
                     "Export: Pictures/ShwePhotoPro",
                 color = PsMuted, fontSize = 11.sp, lineHeight = 17.sp
@@ -643,7 +646,7 @@ fun RoadmapScreen(onBack: () -> Unit) {
         Modifier.fillMaxSize().background(PsPanel)
             .statusBarsPadding().navigationBarsPadding().background(PsBg)
     ) {
-        AppTopBar("Features", "v0.4.0 · Phase 1 + 2 + 3 + UI အဆင့်မြှင့်", onBack = onBack)
+        AppTopBar("Features", "$APP_VERSION · Phase 1 + 2 + 3 + UI ရိုးရှင်း", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
         ) {
@@ -706,12 +709,24 @@ fun RoadmapScreen(onBack: () -> Unit) {
                 items = listOf(
                     "ဘယ် tool bar / ညာ dock: မြှားခလုတ် နှိပ် (ဒါမှမဟုတ် swipe) ပြီး သိမ်း/ထုတ်",
                     "Preview သီးသန့်: အပေါ် ⛶ ခလုတ် — ပုံပဲ အပြည့်ကြည့်၊ pinch zoom၊ နှစ်ချက်နှိပ် Fit/100%",
-                    "Layer select/unselect: row နှိပ် = ရွေး၊ ✓ / Deselect / chip ✕ / canvas အပြင် နှိပ် = ဖြုတ်",
+                    "Layer select/unselect: row နှိပ် = ရွေး၊ ✓ / Layer ✕ / canvas အပြင် နှိပ် = ဖြုတ်",
                     "Move Auto-select: ပုံပေါ် နှိပ်ရင် အဲဒီ layer ရွေး · Nudge 1px/10px",
                     "Brush smoothing + [ − / + ] size · Selection floating action bar",
                     "Crop/Transform/Warp Apply-Cancel bar · Text align + line spacing",
                     "Zoom နှိပ်တဲ့နေရာ centre · ကြာကြာဖိ zoom out · Eyedropper ဖိဆွဲ အရောင်ယူ",
                     "Bug hunt: lasso selection, group delete, undo/busy race, back button, process-death restore"
+                )
+            )
+            RoadmapPhase(
+                "v0.5.0 — UI ရိုးရှင်း + Bug ပြင် ✓", done = true,
+                items = listOf(
+                    "Options bar: scroll မလို၊ tool တစ်ခုကို တစ်တန်း + More နှိပ်မှ နောက်တစ်တန်း",
+                    "Rulers/Guides/Grid: အပေါ် မျက်လုံး (View) menu ထဲ ရွှေ့",
+                    "Chip ရှုပ်တာတွေ ဖြုတ်: Selection ✕ နဲ့ Layer ✕ ပဲ ကျန်",
+                    "Layers panel ကျစ်: Blend+Opacity တစ်တန်း၊ Fill က ▾ နှိပ်မှ၊ footer icon တစ်တန်း",
+                    "Workspace ပျောက်တာ ပြင်: bar အရွယ် အသေ၊ မြှားနှိပ်မှ သိမ်း/ထုတ်",
+                    "Message ထပ်မပေါ် (3s dedupe) · FG အမည်း default · lasso အပြင် မထွက်",
+                    "Selection outline မြင်သာအောင် အမည်း+အဖြူ · Home row ghost ပြင်"
                 )
             )
             Spacer(Modifier.height(10.dp))

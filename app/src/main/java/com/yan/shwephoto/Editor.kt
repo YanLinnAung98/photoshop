@@ -16,13 +16,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -139,6 +136,8 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+const val APP_VERSION = "v0.5.0"
 
 // Approved professional palette — neutral dark gray, blue accent only.
 val PsBg = Color(0xFF232323)
@@ -280,12 +279,8 @@ fun EditorScreen(
     }
     state.addImageLauncher = addImageLauncher
 
-    val toolBarWidth by animateDpAsState(
-        if (state.toolBarVisible) 46.dp else 0.dp, label = "toolBarWidth"
-    )
-    val dockWidth by animateDpAsState(
-        if (state.dockVisible) 44.dp else 0.dp, label = "dockWidth"
-    )
+    // v0.5.0: fixed bar widths, instant toggle. Animated widths + swipe
+    // collapse could leave the workspace blank / jumping (Yan video).
 
     BackHandler(enabled = state.previewMode) { state.previewMode = false }
     BackHandler(enabled = !state.previewMode) {
@@ -318,7 +313,7 @@ fun EditorScreen(
     ) {
         EditorTopBarSection(state)
         EditorOptionsSection(state)
-        EditorWorkspaceSection(state, toolBarWidth, dockWidth)
+        EditorWorkspaceSection(state)
         EditorBottomPanelSection(state)
         EditorStatusBarSection(state)
     }
@@ -365,6 +360,7 @@ fun PsThinSlider(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
+    heightDp: Int = 36,
     onStart: () -> Unit = {},
     onFinished: () -> Unit = {},
     onChange: (Float) -> Unit
@@ -377,7 +373,7 @@ fun PsThinSlider(
         ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
     } else 0f
     Canvas(
-        modifier.height(36.dp).pointerInput(Unit) {
+        modifier.height(heightDp.dp).pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     val downEvent = awaitPointerEvent()
@@ -446,7 +442,7 @@ fun PsSliderRow(
             onChange(it)
         }
         Box(
-            Modifier.width(54.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF242424))
+            Modifier.width(58.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF242424))
                 .border(1.dp, Color(0xFF4A4A4A), RoundedCornerShape(3.dp))
                 .padding(vertical = 5.dp),
             contentAlignment = Alignment.Center
