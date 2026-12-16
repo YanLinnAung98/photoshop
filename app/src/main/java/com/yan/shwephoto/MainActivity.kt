@@ -314,7 +314,11 @@ fun HomeScreen(
     onRoadmap: () -> Unit
 ) {
     val context = LocalContext.current
-    var projects by remember(refreshKey) { mutableStateOf(listProjects(context)) }
+    var projects by remember { mutableStateOf<List<ProjectMeta>>(emptyList()) }
+    val homeScope = rememberCoroutineScope()
+    LaunchedEffect(refreshKey) {
+        projects = withContext(Dispatchers.IO) { listProjects(context) }
+    }
     var showCustom by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ProjectMeta?>(null) }
 
@@ -507,9 +511,13 @@ fun HomeScreen(
             text = { Text("“${meta.name}” ကို ဖျက်မှာ သေချာလား?", color = PsText, fontSize = 12.sp) },
             confirmButton = {
                 TextButton(onClick = {
-                    deleteProject(context, meta.id)
-                    projects = listProjects(context)
                     deleteTarget = null
+                    homeScope.launch {
+                        projects = withContext(Dispatchers.IO) {
+                            deleteProject(context, meta.id)
+                            listProjects(context)
+                        }
+                    }
                 }) { Text("Delete", color = Color(0xFFE4572E)) }
             },
             dismissButton = {
@@ -521,11 +529,18 @@ fun HomeScreen(
 
 @Composable
 fun RecentThumb(meta: ProjectMeta) {
-    val bmp = remember(meta.id, meta.modified) {
-        meta.thumbPath?.let { path ->
-            try {
-                android.graphics.BitmapFactory.decodeFile(path)
-            } catch (_: Exception) { null }
+    var bmp by remember(meta.id, meta.modified) {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(meta.id, meta.modified) {
+        bmp = withContext(Dispatchers.IO) {
+            meta.thumbPath?.let { path ->
+                try {
+                    val opts = android.graphics.BitmapFactory.Options()
+                        .apply { inSampleSize = 4 }
+                    android.graphics.BitmapFactory.decodeFile(path, opts)
+                } catch (_: Exception) { null }
+            }
         }
     }
     Box(

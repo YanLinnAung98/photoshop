@@ -167,7 +167,11 @@ class EditorState(initialDoc: Document) {
     var addImageLauncher: ActivityResultLauncher<String>? = null
 
     var doc by mutableStateOf(initialDoc)
+    /** Pixel invalidation: composite + autosave. Structure/selection changes
+     *  use the counters below so they never trigger a recomposite. */
     var version by mutableIntStateOf(0)
+    var structureVersion by mutableIntStateOf(0)
+    var selectionVersion by mutableIntStateOf(0)
     val history = History()
     var tool by mutableStateOf(Tool.BRUSH)
     var panel by mutableStateOf(Panel.LAYERS)
@@ -249,19 +253,68 @@ class EditorState(initialDoc: Document) {
     // on export / PSD / share. Cached on the same keys the old
     // remember(version, doc.id, doc.width, doc.height) used.
     private var compositeCache: Bitmap? = null
-    private var compositeCacheKey: String? = null
+    private var compositeCacheVersion: Int = -1
+    private var compositeCacheDocId: String? = null
+    private var compositeCacheW: Int = -1
+    private var compositeCacheH: Int = -1
+    /** Smoothness safeguard: very large / many-layer documents preview at a
+     *  lower resolution so drags stay fluid; export is always full-res.
+     *  The status bar labels it when active (honest, not silent). */
+    val previewMaxDim: Int
+        get() = when {
+            doc.layers.size > 40 -> 640
+            doc.layers.size > 20 || max(doc.width, doc.height) > 1600 -> 768
+            else -> 1024
+        }
+    val previewReduced: Boolean get() = previewMaxDim < 1024
     val composite: Bitmap
         get() {
-            val key = "$version|${doc.id}|${doc.width}x${doc.height}"
             val cached = compositeCache
-            if (cached != null && compositeCacheKey == key) return cached
-            val fresh = try { doc.compositePreview(1024) } catch (_: OutOfMemoryError) {
+            if (cached != null && compositeCacheVersion == version &&
+                compositeCacheDocId == doc.id && compositeCacheW == doc.width &&
+                compositeCacheH == doc.height) return cached
+            val fresh = try { doc.compositePreview(previewMaxDim) } catch (_: OutOfMemoryError) {
                 Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
             }
             compositeCache = fresh
-            compositeCacheKey = key
+            compositeCacheVersion = version
+            compositeCacheDocId = doc.id
+            compositeCacheW = doc.width
+            compositeCacheH = doc.height
             return fresh
         }
+    // Cached Compose wrappers + draw objects: zero allocation per frame.
+    private var imageBitmapCache: androidx.compose.ui.graphics.ImageBitmap? = null
+    private var imageBitmapSource: Bitmap? = null
+    fun imageBitmapOf(bmp: Bitmap): androidx.compose.ui.graphics.ImageBitmap {
+        val cached = imageBitmapCache
+        if (cached != null && imageBitmapSource === bmp) return cached
+        val fresh = bmp.asImageBitmap()
+        imageBitmapCache = fresh; imageBitmapSource = bmp
+        return fresh
+    }
+    private var overlayImageCache: androidx.compose.ui.graphics.ImageBitmap? = null
+    private var overlayImageSource: Bitmap? = null
+    fun overlayImageOf(bmp: Bitmap): androidx.compose.ui.graphics.ImageBitmap {
+        val cached = overlayImageCache
+        if (cached != null && overlayImageSource === bmp) return cached
+        val fresh = bmp.asImageBitmap()
+        overlayImageCache = fresh; overlayImageSource = bmp
+        return fresh
+    }
+    val checkerPaint: AndroidPaint by lazy {
+        AndroidPaint().apply {
+            shader = android.graphics.BitmapShader(
+                checkerTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT
+            )
+        }
+    }
+    val rulerPaint: AndroidPaint by lazy {
+        AndroidPaint().apply { color = AndroidColor.rgb(140, 140, 140); textSize = 8f }
+    }
+    val dashEffect: androidx.compose.ui.graphics.PathEffect by lazy {
+        androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+    }
     private var displayCache: Bitmap? = null
     private var displayCacheSource: Bitmap? = null
     private var displayCacheChannel: Int = -1
@@ -313,6 +366,9 @@ class EditorState(initialDoc: Document) {
         recentColors = (listOf(c) + recentColors.filter { it != c }).take(8)
     }
     fun bump() { version++ }
+    /** Panel/structure-only change (select, lock, rename, expand): redraws
+     *  panels + canvas bbox without recompositing pixels. */
+    fun bumpStructure() { structureVersion++; selectionVersion++ }
     /** Recomposite at most every [minIntervalMs] during a drag; caller bumps
      *  once more on gesture end so the final frame is always exact. */
     fun bumpThrottled(minIntervalMs: Long = 24L) {
@@ -366,6 +422,15 @@ class EditorState(initialDoc: Document) {
         val bmp = overlayBitmap
         val target = overlayTarget
         if (bmp != null && target != null) {
+            // Active selection constrains painting (Photoshop behaviour):
+            // mask the stroke to the selection before committing.
+            val sel = selMask
+            if (sel != null && !overlayIsMask && !sel.isEmpty()) {
+                val mp = AndroidPaint().apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                }
+                AndroidCanvas(bmp).drawBitmap(sel.toAlphaBitmap(), 0f, 0f, mp)
+            }
             val dest = if (overlayIsMask) target.mask else target.bitmap
             if (dest != null) {
                 val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG).apply {
@@ -400,6 +465,7 @@ class EditorState(initialDoc: Document) {
             transformLayerId = null
             transformHistoryPushed = false
         }
+        val changed = doc.selectedId != id
         doc.selectedId = id
         doc.validateSelection()
         if (announce) {
@@ -409,7 +475,7 @@ class EditorState(initialDoc: Document) {
                 else "Layer ရွေးဖြုတ်ပြီးပါပြီ — Layers မှာ နှိပ်ပြီး ပြန်ရွေးနိုင်ပါတယ်"
             )
         }
-        bump()
+        if (changed) bumpStructure()
     }
 
     fun deselectLayer() = selectLayer(null, announce = true)
@@ -420,6 +486,7 @@ class EditorState(initialDoc: Document) {
         val sel = doc.selected()
             ?: return "Layer ရွေးမထားပါ — Layers panel မှာ layer တစ်ခု အရင်ရွေးပါ"
         if (sel.locked) return "\"${sel.name}\" က lock ချထားပါတယ် — lock ခလုတ် နှိပ်ပြီး ဖွင့်ပါ"
+        if (!sel.visible) return "\"${sel.name}\" က ဖျောက်ထားပါတယ် — eye ခလုတ် နှိပ်ပြီး ပြပါ"
         return when (sel.type) {
             LayerType.TEXT, LayerType.SHAPE, LayerType.ADJUSTMENT, LayerType.GROUP ->
                 "\"${sel.name}\" (${sel.typeLabel()}) ပေါ် တိုက်ရိုက် ဆေးဆွဲလို့ မရပါ — " +
@@ -677,6 +744,7 @@ class EditorState(initialDoc: Document) {
         sel == null ->
             "Layer ရွေးမထားပါ — Layers မှာ ရွေးပါ၊ ဒါမှမဟုတ် Auto-select ဖွင့်ပြီး layer ကို နှိပ်ပါ"
         sel.locked -> "\"${sel.name}\" lock ချထားပါတယ် — lock ခလုတ် နှိပ်ပြီး ဖွင့်ပါ"
+        !sel.visible -> "\"${sel.name}\" ဖျောက်ထားပါတယ် — eye ခလုတ် နှိပ်ပြီး ပြပါ"
         sel.type == LayerType.ADJUSTMENT && sel.mask == null ->
             "Adjustment layer က mask မရှိရင် ရွှေ့စရာ မရှိပါ — mask ထည့်ရင် mask ကို ရွှေ့နိုင်ပါတယ်"
         sel.type == LayerType.GROUP && doc.childrenOf(sel).isEmpty() ->
@@ -751,8 +819,8 @@ internal fun EditorTopBarSection(state: EditorState) {
         ) {
             Box(
                 Modifier.size(40.dp).clickable {
-                    val snapshot = doc.deepCopy()
-                    scope.launch(Dispatchers.IO) { saveProject(context, snapshot) }
+                    val live = doc
+                    scope.launch(Dispatchers.IO) { saveProject(context, live.deepCopy()) }
                     onBack()
                 },
                 contentAlignment = Alignment.Center
@@ -1069,6 +1137,8 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                 var pinchInitZoom = zoom
                                 var pinchInitPan = pan
                                 var pinchInitCentroid = Offset.Zero
+                                var pinchIds: Set<androidx.compose.ui.input.pointer.PointerId> =
+                                    emptySet()
                                 strokeActive = true
                                 if (tool == Tool.BRUSH || tool == Tool.ERASER ||
                                     tool == Tool.CLONE || tool == Tool.WARP ||
@@ -1084,7 +1154,7 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                     if (strokeStarted) return
                                     val problem = when (tool) {
                                         Tool.BRUSH, Tool.ERASER -> when {
-                                            maskEdit && doc.selected()?.mask != null -> null
+                                            maskEdit && doc.selected()?.mask != null && doc.selected()?.locked != true -> null
                                             maskEdit ->
                                                 "Mask Edit ဖွင့်ထားပေမယ့် ဒီ layer မှာ mask မရှိပါ — " +
                                                     "Mask Edit ပိတ်ပါ၊ ဒါမှမဟုတ် mask ထည့်ပါ"
@@ -1122,10 +1192,17 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         else -> {}
                                     }
                                     val sel = doc.selected()
-                                    strokeSnapshot = sel?.bitmap
-                                        ?.copy(Bitmap.Config.ARGB_8888, true)
+                                    // Only Clone/Warp read the snapshot; copying it
+                                    // for Brush/Move was a full-bitmap hitch at
+                                    // every stroke start.
+                                    if (tool == Tool.CLONE || tool == Tool.WARP) {
+                                        strokeSnapshot = sel?.bitmap
+                                            ?.copy(Bitmap.Config.ARGB_8888, true)
+                                    }
                                     if (tool == Tool.LASSO && selectMode == SelectMode.QUICK) {
-                                        compositeSnapshot = doc.composite()
+                                        // Reuse cached preview composite (no
+                                        // full-res render on main at stroke start).
+                                        compositeSnapshot = composite
                                         if (selMask == null || selMask!!.width != doc.width ||
                                             selMask!!.height != doc.height
                                         ) {
@@ -1172,16 +1249,26 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         val centroid = Offset(
                                             (a.x + b.x) / 2f, (a.y + b.y) / 2f
                                         )
-                                        if (!pinching || pinchInitDist == 0f) {
+                                        val ids = setOf(pressed[0].id, pressed[1].id)
+                                        if (!pinching || pinchInitDist == 0f || ids != pinchIds) {
+                                            // Recapture whenever the finger pair
+                                            // changes: no zoom/pan jump on re-entry.
                                             pinching = true
+                                            pinchIds = ids
                                             pinchInitDist = dist
                                             pinchInitZoom = zoom
                                             pinchInitPan = pan
                                             pinchInitCentroid = centroid
-                                        } else if (pinchInitDist > 0f) {
-                                            zoom = (pinchInitZoom * dist / pinchInitDist)
+                                        } else if (pinchInitDist > 24f) {
+                                            val newZoom = (pinchInitZoom * dist / pinchInitDist)
                                                 .coerceIn(0.1f, 8f)
-                                            pan = pinchInitPan + (centroid - pinchInitCentroid)
+                                            // Anchor zoom at the pinch centroid so
+                                            // art under the fingers stays put.
+                                            val ratio = newZoom / pinchInitZoom
+                                            zoom = newZoom
+                                            pan = pinchInitCentroid +
+                                                (pinchInitPan - pinchInitCentroid) * ratio +
+                                                (centroid - pinchInitCentroid)
                                         }
                                         pressed.forEach { it.consume() }
                                         continue
@@ -1208,12 +1295,15 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                                 docPos.x < doc.width && docPos.y < doc.height
                                             ) {
                                                 lastSnapshotRefresh = nowMs
-                                                val fresh = doc.compositePreview(512)
+                                                val fresh = composite
                                                 val fx = (docPos.x / doc.width * fresh.width)
                                                     .roundToInt().coerceIn(0, fresh.width - 1)
                                                 val fy = (docPos.y / doc.height * fresh.height)
                                                     .roundToInt().coerceIn(0, fresh.height - 1)
-                                                setFg(Color(fresh.getPixel(fx, fy)))
+                                                val px = fresh.getPixel(fx, fy)
+                                                if (android.graphics.Color.alpha(px) > 8) {
+                                                    setFg(Color(px or (0xFF shl 24)))
+                                                }
                                             }
                                         }
                                         Tool.MOVE -> {
@@ -1357,18 +1447,25 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                         Tool.LASSO -> {
                                             when (selectMode) {
                                                 SelectMode.LASSO -> {
-                                                    lassoPoints = lassoPoints + (docPos.x.coerceIn(0f, doc.width.toFloat()) to docPos.y.coerceIn(0f, doc.height.toFloat()))
+                                                    val nx = docPos.x.coerceIn(0f, doc.width.toFloat())
+                                                    val ny = docPos.y.coerceIn(0f, doc.height.toFloat())
+                                                    val lastPt = lassoPoints.lastOrNull()
+                                                    if (lastPt == null ||
+                                                        hypot(nx - lastPt.first, ny - lastPt.second) >= 3f
+                                                    ) lassoPoints = lassoPoints + (nx to ny)
                                                 }
                                                 SelectMode.QUICK -> {
                                                     beginStrokeIfNeeded()
                                                     val snap = compositeSnapshot
                                                     val m = selMask
                                                     if (snap != null && m != null) {
+                                                        val qScale = snap.width.toFloat() / doc.width
                                                         quickSelectAdd(
                                                             m, snap, 0f, 0f,
-                                                            docPos.x, docPos.y,
-                                                            brushSize / 2f,
-                                                            tolerance.roundToInt()
+                                                            docPos.x * qScale, docPos.y * qScale,
+                                                            brushSize / 2f * qScale,
+                                                            tolerance.roundToInt(),
+                                                            docScale = 1f / qScale
                                                         )
                                                         selVersion++
                                                     }
@@ -1479,6 +1576,13 @@ internal suspend fun PointerInputScope.handleCanvasGestures(state: EditorState) 
                                 }
                                 strokeActive = false
 
+                                // Pinch-interrupted drag: clear transient shapes
+                                // so no ghost rect / stale lasso survives.
+                                if (pinching) {
+                                    lassoPoints = emptyList()
+                                    shapeRect = null
+                                    if (tool == Tool.MARQUEE) selection = null
+                                }
                                 // Drag finalise
                                 if (!pinching) handleDragFinalise(moved)
 
@@ -1729,24 +1833,19 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                         )
                     }
                     drawContext.canvas.nativeCanvas.apply {
-                        val paint = AndroidPaint().apply {
-                            shader = android.graphics.BitmapShader(
-                                checkerTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT
-                            )
-                        }
                         save()
                         translate(o.x, o.y)
-                        drawRect(0f, 0f, docWpx, docHpx, paint)
+                        drawRect(0f, 0f, docWpx, docHpx, checkerPaint)
                         restore()
                     }
                     drawImage(
-                        displayBitmap.asImageBitmap(),
+                        imageBitmapOf(displayBitmap),
                         dstOffset = IntOffset(o.x.roundToInt(), o.y.roundToInt()),
                         dstSize = IntSize(docWpx.roundToInt().coerceAtLeast(1), docHpx.roundToInt().coerceAtLeast(1))
                     )
                     if (overlay != null) {
                         drawImage(
-                            overlay.asImageBitmap(),
+                            overlayImageOf(overlay),
                             dstOffset = IntOffset(o.x.roundToInt(), o.y.roundToInt()),
                             dstSize = IntSize(
                                 docWpx.roundToInt().coerceAtLeast(1),
@@ -1807,13 +1906,13 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                             Color.Black,
                             topLeft = Offset(o.x + r.left * s, o.y + r.top * s),
                             size = Size(r.width() * s, r.height() * s),
-                            style = Stroke(3f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+                            style = Stroke(3f, pathEffect = dashEffect)
                         )
                         drawRect(
                             Color.White,
                             topLeft = Offset(o.x + r.left * s, o.y + r.top * s),
                             size = Size(r.width() * s, r.height() * s),
-                            style = Stroke(1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+                            style = Stroke(1.5f, pathEffect = dashEffect)
                         )
                     }
                     // Selection marching-ants outline
@@ -1868,13 +1967,13 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                         val left = o.x + b.left * s; val top = o.y + b.top * s
                         val w = b.width() * s; val h = b.height() * s
                         drawRect(PsBlue, Offset(left, top), Size(w, h), style = Stroke(1.2f))
-                        val handles = listOf(
-                            Offset(left, top), Offset(left + w, top),
-                            Offset(left, top + h), Offset(left + w, top + h),
-                            Offset(left + w / 2, top), Offset(left + w / 2, top + h),
-                            Offset(left, top + h / 2), Offset(left + w, top + h / 2)
-                        )
-                        handles.forEach { hp ->
+                        for (hi in 0 until 8) {
+                            val hp = when (hi) {
+                                0 -> Offset(left, top); 1 -> Offset(left + w, top)
+                                2 -> Offset(left, top + h); 3 -> Offset(left + w, top + h)
+                                4 -> Offset(left + w / 2, top); 5 -> Offset(left + w / 2, top + h)
+                                6 -> Offset(left, top + h / 2); else -> Offset(left + w, top + h / 2)
+                            }
                             drawRect(Color.White, Offset(hp.x - 3.5f, hp.y - 3.5f), Size(7f, 7f))
                             drawRect(PsBlue, Offset(hp.x - 3.5f, hp.y - 3.5f), Size(7f, 7f), style = Stroke(1f))
                         }
@@ -1883,9 +1982,7 @@ internal fun DrawScope.drawCanvasContent(state: EditorState) {
                     if (settings.rulers) {
                         drawRect(Color(0xFF2E2E2E), Offset(0f, 0f), Size(size.width, 15f))
                         drawRect(Color(0xFF2E2E2E), Offset(0f, 0f), Size(15f, size.height))
-                        val paint = AndroidPaint().apply {
-                            color = AndroidColor.rgb(140, 140, 140); textSize = 8f
-                        }
+                        val paint = rulerPaint
                         val stepDoc = when {
                             doc.width > 1500 -> 480; doc.width > 800 -> 240; else -> 120
                         }
@@ -2107,15 +2204,16 @@ internal fun ColumnScope.EditorWorkspaceSection(state: EditorState) {
 internal fun EditorLayersPanelSection(state: EditorState) {
     with(state) {
                 LayersPanel(
-                    doc = doc, version = version,
+                    doc = doc, version = version + structureVersion + selectionVersion,
                     onSelect = { selectLayer(it) },
                     onDeselect = { deselectLayer() },
                     onHint = { toast(it) },
                     onToggleEye = { layer -> layer.visible = !layer.visible; bump() },
-                    onToggleLock = { layer -> layer.locked = !layer.locked; bump() },
+                    onToggleLock = { layer -> layer.locked = !layer.locked; bumpStructure() },
                     onOpacity = { layer, v -> layer.opacity = v; bumpThrottled(16) },
                     onFill = { layer, v -> layer.fill = v; bumpThrottled(16) },
                     onBeforeOpacityFill = { history.push(doc, "Layer opacity/fill") },
+                    onOpacityFillFinished = { bump() },
                     onBlend = { layer, b -> history.push(doc); layer.blend = b; bump() },
                     onAddPaint = {
                         history.push(doc)
@@ -2387,7 +2485,8 @@ internal fun EditorBottomPanelSection(state: EditorState) {
                 Panel.LAYERS -> EditorLayersPanelSection(state)
                 Panel.ADJUST -> AdjustPanel(
                     doc = doc, composite = composite,
-                    onChanged = { bump() },
+                    onChanged = { bumpThrottled(16) },
+                    onFinished = { bump() },
                     onBeforeChange = { history.push(doc) },
                     onApplyCurves = { lut ->
                         val sel = doc.selected()
@@ -2525,8 +2624,16 @@ internal fun EditorStatusBarSection(state: EditorState) {
                 color = PsMuted, fontSize = 10.sp, maxLines = 1, softWrap = false,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Text(formatBytes(docMemoryBytes(doc)), color = PsMuted, fontSize = 10.sp,
-                maxLines = 1, softWrap = false)
+            if (previewReduced) {
+                Text("Preview ${previewMaxDim}px", color = PsMuted, fontSize = 10.sp,
+                    maxLines = 1, softWrap = false)
+            }
+            Text(
+                androidx.compose.runtime.remember(version, structureVersion, doc.id) {
+                    formatBytes(docMemoryBytes(doc))
+                },
+                color = PsMuted, fontSize = 10.sp, maxLines = 1, softWrap = false
+            )
         }
     }
 }
@@ -2577,7 +2684,7 @@ internal fun EditorDialogsSection(state: EditorState) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (name.isNotBlank()) { layer.name = name.trim(); bump() }
+                    if (name.isNotBlank()) { layer.name = name.trim(); bumpStructure() }
                     renameTarget = null
                 }) { Text("OK", color = PsBlue) }
             },

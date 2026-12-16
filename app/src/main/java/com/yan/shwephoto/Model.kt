@@ -580,37 +580,57 @@ fun drawShape(canvas: Canvas, layer: Layer, basePaint: Paint) {
     }
 }
 
-/** Bounded undo/redo over whole-document snapshots, with step labels. */
+/** Bounded undo/redo over whole-document snapshots, with step labels.
+ *  v0.6.0: one shared byte budget across undo+redo (redo was uncapped),
+ *  per-entry byte counts cached so trimming never rescans the stacks. */
 class History(private val limit: Int = 25) {
-    private val undoStack = ArrayDeque<Pair<String, Document>>()
-    private val redoStack = ArrayDeque<Pair<String, Document>>()
+    private class Entry(val label: String, val doc: Document, val bytes: Long)
+    private val undoStack = ArrayDeque<Entry>()
+    private val redoStack = ArrayDeque<Entry>()
     val canUndo get() = undoStack.isNotEmpty()
     val canRedo get() = redoStack.isNotEmpty()
-    val undoLabels: List<String> get() = undoStack.map { it.first }
-    val redoLabels: List<String> get() = redoStack.map { it.first }
+    val undoLabels: List<String> get() = undoStack.map { it.label }
+    val redoLabels: List<String> get() = redoStack.map { it.label }
+
+    private fun trim() {
+        val byteCap = 96L * 1024 * 1024
+        fun total() = undoStack.sumOf { it.bytes } + redoStack.sumOf { it.bytes }
+        while (undoStack.size + redoStack.size > 1 &&
+            (undoStack.size > limit || redoStack.size > limit || total() > byteCap)
+        ) {
+            // Evict the oldest entry from whichever stack is larger.
+            if (undoStack.size >= redoStack.size && undoStack.size > 1) {
+                undoStack.removeFirst()
+            } else if (redoStack.isNotEmpty()) {
+                redoStack.removeFirst()
+            } else break
+        }
+    }
 
     /** Call BEFORE mutating the document. */
     fun push(doc: Document, label: String = "Edit") {
-        undoStack.addLast(label to doc.deepCopy())
-        val byteCap = 96L * 1024 * 1024
-        while (undoStack.size > 1 &&
-            (undoStack.size > limit || undoStack.sumOf { docMemoryBytes(it.second) } > byteCap)
-        ) undoStack.removeFirst()
+        val copy = doc.deepCopy()
+        undoStack.addLast(Entry(label, copy, docMemoryBytes(copy)))
         redoStack.clear()
+        trim()
     }
 
     fun undo(current: Document): Document? {
         if (undoStack.isEmpty()) return null
-        val (label, doc) = undoStack.removeLast()
-        redoStack.addLast(label to current.deepCopy())
-        return doc
+        val entry = undoStack.removeLast()
+        val copy = current.deepCopy()
+        redoStack.addLast(Entry(entry.label, copy, docMemoryBytes(copy)))
+        trim()
+        return entry.doc
     }
 
     fun redo(current: Document): Document? {
         if (redoStack.isEmpty()) return null
-        val (label, doc) = redoStack.removeLast()
-        undoStack.addLast(label to current.deepCopy())
-        return doc
+        val entry = redoStack.removeLast()
+        val copy = current.deepCopy()
+        undoStack.addLast(Entry(entry.label, copy, docMemoryBytes(copy)))
+        trim()
+        return entry.doc
     }
 
     /** Jump back [steps] undo entries at once (History panel). */
@@ -790,7 +810,27 @@ data class ProjectMeta(val id: String, val name: String, val width: Int, val hei
 
 fun projectsDir(context: Context): File = File(context.filesDir, "projects").apply { mkdirs() }
 
-fun saveProject(context: Context, doc: Document): Boolean {
+private fun writePngAtomic(bmp: Bitmap, target: File): Boolean {
+    val tmp = File(target.parentFile, target.name + ".tmp")
+    val ok = FileOutputStream(tmp).use {
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+    }
+    if (!ok) { tmp.delete(); return false }
+    if (!tmp.renameTo(target)) {
+        tmp.copyTo(target, overwrite = true); tmp.delete()
+    }
+    return true
+}
+
+private val saveLock = Any()
+
+/** Serialized + atomic-ish save: concurrent autosaves never interleave,
+ *  each PNG is written to a temp file and renamed, compress failures are
+ *  reported, stale layer files from shrunk documents are removed. */
+fun saveProject(context: Context, doc: Document): Boolean =
+    synchronized(saveLock) { saveProjectLocked(context, doc) }
+
+private fun saveProjectLocked(context: Context, doc: Document): Boolean {
     return try {
         val dir = File(projectsDir(context), doc.id).apply { mkdirs() }
         val layersJson = JSONArray()
@@ -815,17 +855,18 @@ fun saveProject(context: Context, doc: Document): Boolean {
             }
             layer.mask?.let { m ->
                 val f = File(dir, "mask_$index.png")
-                FileOutputStream(f).use { m.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                if (!writePngAtomic(m, f)) return false
                 o.put("maskFile", f.name)
             }
             layer.bitmap?.let { bmp ->
                 val f = File(dir, "layer_$index.png")
-                FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                if (!writePngAtomic(bmp, f)) return false
                 o.put("file", f.name)
             }
             layersJson.put(o)
         }
         val root = JSONObject().apply {
+            put("version", 1)
             put("id", doc.id); put("name", doc.name)
             put("width", doc.width); put("height", doc.height)
             put("selectedId", doc.selectedId ?: "")
@@ -836,7 +877,7 @@ fun saveProject(context: Context, doc: Document): Boolean {
                 val po = JSONObject().apply { put("name", path.name) }
                 path.mask?.let { m ->
                     val f = File(dir, "path_$i.png")
-                    FileOutputStream(f).use { m.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    if (!writePngAtomic(m, f)) return false
                     po.put("file", f.name)
                 }
                 pathsJson.put(po)
@@ -856,6 +897,16 @@ fun saveProject(context: Context, doc: Document): Boolean {
         if (!tmp.renameTo(File(dir, "project.json"))) {
             File(dir, "project.json").writeText(root.toString())
             tmp.delete()
+        }
+        // Remove stale layer/mask/path files beyond current counts.
+        dir.listFiles()?.forEach { f ->
+            val m = Regex("(layer|mask|path)_(\d+)\.png").matchEntire(f.name)
+            if (m != null) {
+                val idx = m.groupValues[2].toInt()
+                val limit = if (m.groupValues[1] == "path") doc.paths.size
+                    else doc.layers.size
+                if (idx >= limit) f.delete()
+            }
         }
         true
     } catch (_: Exception) {
@@ -907,12 +958,12 @@ fun loadProject(context: Context, id: String): Document? {
                     offsetY = lo.optDouble("offsetY", 0.0).toFloat(),
                     visible = lo.optBoolean("visible", true),
                     locked = lo.optBoolean("locked", false),
-                    opacity = lo.optInt("opacity", 100),
-                    fill = lo.optInt("fill", 100),
+                    opacity = lo.optInt("opacity", 100).coerceIn(0, 100),
+                    fill = lo.optInt("fill", 100).coerceIn(0, 100),
                     blend = try { Blend.valueOf(lo.optString("blend", "NORMAL")) } catch (_: Exception) { Blend.NORMAL },
                     adj = Adjustments.fromJson(lo.optJSONObject("adj")),
                     text = lo.optString("text", ""),
-                    textSize = lo.optDouble("textSize", 96.0).toFloat(),
+                    textSize = lo.optDouble("textSize", 96.0).toFloat().coerceIn(6f, 800f),
                     textColor = lo.optInt("textColor", Color.WHITE),
                     bold = lo.optBoolean("bold", false),
                     serif = lo.optBoolean("serif", true),
@@ -924,15 +975,15 @@ fun loadProject(context: Context, id: String): Document? {
                                     else it.copy(Bitmap.Config.ARGB_8888, true) }
                     },
                     maskEnabled = lo.optBoolean("maskEnabled", true),
-                    rotation = lo.optDouble("rotation", 0.0).toFloat(),
-                    scaleX = lo.optDouble("scaleX", 1.0).toFloat(),
-                    scaleY = lo.optDouble("scaleY", 1.0).toFloat(),
+                    rotation = lo.optDouble("rotation", 0.0).toFloat().coerceIn(-360f, 360f),
+                    scaleX = lo.optDouble("scaleX", 1.0).toFloat().coerceIn(0.05f, 8f),
+                    scaleY = lo.optDouble("scaleY", 1.0).toFloat().coerceIn(0.05f, 8f),
                     effects = LayerEffects.fromJson(lo.optJSONObject("effects")),
                     shapeKind = try { ShapeKind.valueOf(lo.optString("shapeKind", "RECT")) }
                                 catch (_: Exception) { ShapeKind.RECT },
                     shapeColor = lo.optInt("shapeColor", Color.rgb(49, 168, 255)),
-                    shapeW = lo.optDouble("shapeW", 300.0).toFloat(),
-                    shapeH = lo.optDouble("shapeH", 200.0).toFloat(),
+                    shapeW = lo.optDouble("shapeW", 300.0).toFloat().coerceIn(2f, 4096f),
+                    shapeH = lo.optDouble("shapeH", 200.0).toFloat().coerceIn(2f, 4096f),
                     groupId = lo.optString("groupId", "").ifEmpty { null },
                     groupExpanded = lo.optBoolean("groupExpanded", true),
                     linked = lo.optBoolean("linked", false)

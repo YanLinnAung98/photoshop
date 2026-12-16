@@ -166,6 +166,20 @@ class SelectionMask(val width: Int, val height: Int) {
         return bmp
     }
 
+    /** Alpha-encoded mask for DST_IN compositing (selection constraint,
+     *  copy-to-layer). toBitmap() is opaque greyscale for path storage and
+     *  must NOT be used with DST_IN — it would keep everything. */
+    fun toAlphaBitmap(): Bitmap {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(width * height)
+        for (i in pixels.indices) {
+            val v = data[i].toInt() and 0xFF
+            pixels[i] = Color.argb(v, 255, 255, 255)
+        }
+        bmp.setPixels(pixels, 0, width, 0, 0, width, height)
+        return bmp
+    }
+
     companion object {
         fun fromBitmap(bmp: Bitmap, w: Int, h: Int): SelectionMask {
             val m = SelectionMask(w, h)
@@ -213,18 +227,18 @@ fun magicWand(
         val x = idx % w; val y = idx / w
         val dx = x + offsetX.roundToInt(); val dy = y + offsetY.roundToInt()
         if (dx in 0 until docW && dy in 0 until docH) mask.data[dy * docW + dx] = 255.toByte()
-        val neighbours = intArrayOf(
-            if (x > 0) idx - 1 else -1,
-            if (x < w - 1) idx + 1 else -1,
-            if (y > 0) idx - w else -1,
-            if (y < h - 1) idx + w else -1
-        )
-        for (n in neighbours) {
-            if (n >= 0 && !visited[n] && colourDistance(pixels[n], target) <= tol) {
-                visited[n] = true
-                stack.addLast(n)
-            }
-        }
+        if (x > 0) { val n = idx - 1
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
+        if (x < w - 1) { val n = idx + 1
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
+        if (y > 0) { val n = idx - w
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
+        if (y < h - 1) { val n = idx + w
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
     }
     mask.markDirty()
     return mask
@@ -233,7 +247,8 @@ fun magicWand(
 /** Quick Select: add pixels near the brush disc whose colour is similar to centre. */
 fun quickSelectAdd(
     mask: SelectionMask, bmp: Bitmap, offsetX: Float, offsetY: Float,
-    cx: Float, cy: Float, radius: Float, tolerance: Int
+    cx: Float, cy: Float, radius: Float, tolerance: Int,
+    docScale: Float = 1f
 ) {
     val bx = (cx - offsetX).roundToInt(); val by = (cy - offsetY).roundToInt()
     if (bx !in 0 until bmp.width || by !in 0 until bmp.height) return
@@ -249,9 +264,13 @@ fun quickSelectAdd(
         val ddx = x - bx; val ddy = y - by
         if (ddx * ddx + ddy * ddy > r * r) continue
         if (colourDistance(region[(y - y0) * rw + (x - x0)], target) <= tolerance) {
-            val dx = x + offsetX.roundToInt(); val dy = y + offsetY.roundToInt()
-            if (dx in 0 until mask.width && dy in 0 until mask.height) {
-                mask.data[dy * mask.width + dx] = 255.toByte()
+            val dx0 = ((x + offsetX) * docScale).roundToInt()
+            val dy0 = ((y + offsetY) * docScale).roundToInt()
+            val block = max(1, docScale.roundToInt())
+            for (yy in dy0 until dy0 + block) for (xx in dx0 until dx0 + block) {
+                if (xx in 0 until mask.width && yy in 0 until mask.height) {
+                    mask.data[yy * mask.width + xx] = 255.toByte()
+                }
             }
         }
     }
@@ -301,7 +320,7 @@ fun selectionToLayer(doc: Document, layer: Layer, mask: SelectionMask): Layer? {
     val canvas = Canvas(out)
     canvas.drawBitmap(bmp, layer.offsetX, layer.offsetY, null)
     val mp = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
-    canvas.drawBitmap(mask.toBitmap(), 0f, 0f, mp)
+    canvas.drawBitmap(mask.toAlphaBitmap(), 0f, 0f, mp)
     return Layer(name = layer.name + " (selection)", type = LayerType.IMAGE, bitmap = out)
 }
 
@@ -443,15 +462,18 @@ fun removeBackgroundAt(
         val idx = stack.removeLast()
         remove[idx] = 255.toByte(); count++
         val x = idx % w; val y = idx / w
-        val ns = intArrayOf(
-            if (x > 0) idx - 1 else -1, if (x < w - 1) idx + 1 else -1,
-            if (y > 0) idx - w else -1, if (y < h - 1) idx + w else -1
-        )
-        for (n in ns) {
-            if (n >= 0 && !visited[n] && colourDistance(pixels[n], target) <= tol) {
-                visited[n] = true; stack.addLast(n)
-            }
-        }
+        if (x > 0) { val n = idx - 1
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
+        if (x < w - 1) { val n = idx + 1
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
+        if (y > 0) { val n = idx - w
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
+        if (y < h - 1) { val n = idx + w
+            if (!visited[n] && colourDistance(pixels[n], target) <= tol) {
+                visited[n] = true; stack.addLast(n) } }
     }
     if (count == 0) return false
     // Feather the removal mask then apply to alpha.

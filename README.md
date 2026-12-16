@@ -253,3 +253,24 @@ completely off-canvas with no easy recovery. v0.5.1:
   Dragging keeps at least 40px of the layer on-canvas so it cannot be lost.
 - Small Burmese hint in the Layers panel: "≡ ကို ဖိဆွဲပြီး layer အစဉ်
   ပြောင်းနိုင်ပါတယ်".
+
+## v0.6.0 — full check + smoothness pass
+
+- Split invalidation: layer select/lock/rename no longer recomposite pixels;
+  thumbnails cached per layer (sample-hash), mask/path thumbs downscaled.
+- Adaptive preview resolution (1024 → 768/640px on large/many-layer docs,
+  labelled in the status bar); export always full resolution.
+- Stroke start no longer copies the whole layer bitmap for Brush/Move;
+  Quick Select + Eyedropper sample the cached preview composite.
+- Pinch recaptures when the finger pair changes and zooms around the
+  pinch centroid; pinch-interrupted drags clear ghost shapes/lasso.
+- Selection now constrains brush/eraser painting; hidden/locked layers
+  are guarded with Burmese hints; mask-edit cannot paint a locked mask.
+- Slider touch mapping matches the thumb; trailing-edge bump on release
+  (opacity/fill/adjust/text-size) so the final value always shows.
+- History: shared 96MB undo+redo budget (redo was uncapped).
+- Autosave: serialized, atomic per-file PNG writes, stale-file cleanup,
+  snapshot copy off the main thread. Home project list/thumbs load on IO.
+- Export: every action guarded by busy; batch sizes letterbox (no stretch).
+- Draw phase reuses paint/shader/dash/ImageBitmap objects; flood fills
+  allocate no per-pixel neighbour arrays; lasso points decimated.

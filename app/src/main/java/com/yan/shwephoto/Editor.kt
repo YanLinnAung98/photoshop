@@ -137,7 +137,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-const val APP_VERSION = "v0.5.1"
+const val APP_VERSION = "v0.6.0"
 
 // Approved professional palette — neutral dark gray, blue accent only.
 val PsBg = Color(0xFF232323)
@@ -217,17 +217,17 @@ fun EditorScreen(
     LaunchedEffect(state.version, state.strokeActive) {
         if (state.version == 0 || state.strokeActive) return@LaunchedEffect
         delay(3500)
-        val snapshot = state.doc.deepCopy()
-        withContext(Dispatchers.IO) { saveProject(context, snapshot) }
+        val live = state.doc
+        withContext(Dispatchers.IO) { saveProject(context, live.deepCopy()) }
     }
     // Save when leaving the editor (back / process death path) so Recent
     // Files always holds the latest state.
     val latestDoc by rememberUpdatedState(state.doc)
     DisposableEffect(Unit) {
         onDispose {
-            val snapshot = latestDoc.deepCopy()
+            val live = latestDoc
             // Fresh scope: the composition scope is already being cancelled.
-            CoroutineScope(Dispatchers.IO).launch { saveProject(context, snapshot) }
+            CoroutineScope(Dispatchers.IO).launch { saveProject(context, live.deepCopy()) }
         }
     }
     // Switching tools mid-stroke: commit the overlay, drop half-drawn lasso.
@@ -241,6 +241,11 @@ fun EditorScreen(
                 transformHistoryPushed = false
             }
             brushCursor = null
+            // Tool switch cancels the gesture coroutine: never leave
+            // strokeActive/guides/transient shapes stuck on.
+            strokeActive = false
+            snapGuideX = false; snapGuideY = false
+            shapeRect = null
         }
     }
 
@@ -291,8 +296,8 @@ fun EditorScreen(
                 selMask?.isEmpty() == false -> clearSelectionMask()
                 cropRect != null -> cropRect = null
                 else -> {
-                    val snapshot = doc.deepCopy()
-                    scope.launch(Dispatchers.IO) { saveProject(context, snapshot) }
+                    val live = doc
+                    scope.launch(Dispatchers.IO) { saveProject(context, live.deepCopy()) }
                     onBack()
                 }
             }
@@ -379,10 +384,16 @@ fun PsThinSlider(
                     val downEvent = awaitPointerEvent()
                     val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
                     currentOnStart()
+                    var lastSent = Float.NaN
                     fun update(x: Float) {
                         val r = currentRange
-                        val f = (x / size.width.toFloat()).coerceIn(0f, 1f)
-                        currentOnChange(r.start + f * (r.endInclusive - r.start))
+                        // Same inset math as the drawn thumb: touching the
+                        // thumb centre must not jump the value.
+                        val thumbR = 7.dp.toPx()
+                        val usableW = (size.width - thumbR * 2).coerceAtLeast(1f)
+                        val f = ((x - thumbR) / usableW).coerceIn(0f, 1f)
+                        val v = r.start + f * (r.endInclusive - r.start)
+                        if (v != lastSent) { lastSent = v; currentOnChange(v) }
                     }
                     update(down.position.x)
                     down.consume()
@@ -450,13 +461,21 @@ fun PsSliderRow(
     }
 }
 
+// Reused stroke objects: no Paint/Canvas/Blur allocation per point.
+// Main-thread only (gesture handler), so sharing is safe.
+private val strokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+private val strokeCanvas = AndroidCanvas()
+private var strokeBlurKey: Int = -1
+private var strokeBlur: android.graphics.BlurMaskFilter? = null
+
 fun drawStrokeSegment(
     layer: Layer, fromDoc: Offset, toDoc: Offset,
     size: Float, hardness: Float, opacityPct: Float, color: Int, erase: Boolean
 ) {
     val bmp = layer.bitmap ?: return
-    val canvas = AndroidCanvas(bmp)
-    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val canvas = strokeCanvas.apply { setBitmap(bmp) }
+    val paint = strokePaint.apply {
+        xfermode = null; maskFilter = null
         style = AndroidPaint.Style.STROKE
         strokeCap = AndroidPaint.Cap.ROUND
         strokeJoin = AndroidPaint.Join.ROUND
@@ -470,7 +489,13 @@ fun drawStrokeSegment(
         }
         if (hardness < 95f) {
             val blur = ((100f - hardness) / 100f * size * 0.35f).coerceAtLeast(0.5f)
-            maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            val key = (blur * 2).roundToInt()
+            if (key != strokeBlurKey) {
+                strokeBlurKey = key
+                strokeBlur = android.graphics.BlurMaskFilter(
+                    blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            }
+            maskFilter = strokeBlur
         }
     }
     canvas.drawLine(

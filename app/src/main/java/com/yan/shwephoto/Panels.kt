@@ -94,11 +94,46 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
 // Options bar (changes per tool, numeric fields like Photoshop)
 // ---------------------------------------------------------------------------
+
+// Layer/mask/path thumbnail cache (v0.6.0): thumbnails regenerate only when
+// that layer's pixels actually change (cheap 5x5 sample hash), never on
+// every global version bump. Bounded so 30+ layers cannot grow it forever.
+private val thumbCache = LinkedHashMap<String, Pair<Int, androidx.compose.ui.graphics.ImageBitmap>>()
+
+fun thumbSampleHash(bmp: Bitmap?): Int {
+    if (bmp == null || bmp.isRecycled) return 0
+    var h = bmp.width * 31 + bmp.height
+    for (i in 0..4) for (j in 0..4) {
+        val x = (bmp.width - 1) * i / 4
+        val y = (bmp.height - 1) * j / 4
+        h = h * 31 + bmp.getPixel(x, y)
+    }
+    return h
+}
+
+fun layerThumb(key: String, bmp: Bitmap): androidx.compose.ui.graphics.ImageBitmap {
+    val hash = thumbSampleHash(bmp)
+    thumbCache[key]?.let { if (it.first == hash) return it.second }
+    val thumb = if (bmp.width > 96 || bmp.height > 96) {
+        val scale = 96f / max(bmp.width, bmp.height)
+        Bitmap.createScaledBitmap(
+            bmp,
+            max(1, (bmp.width * scale).roundToInt()),
+            max(1, (bmp.height * scale).roundToInt()),
+            true
+        )
+    } else bmp
+    val image = thumb.asImageBitmap()
+    if (thumbCache.size > 96) thumbCache.remove(thumbCache.keys.first())
+    thumbCache[key] = hash to image
+    return image
+}
 
 @Composable
 fun SmallChip(label: String, active: Boolean = false, onClick: () -> Unit = {}) {
@@ -490,7 +525,8 @@ fun OptionsBar(
 fun MiniSlider(
     label: String, value: Float, range: ClosedFloatingPointRange<Float>,
     display: String, modifier: Modifier = Modifier,
-    onChange: (Float) -> Unit, onStart: () -> Unit = {}
+    onChange: (Float) -> Unit, onStart: () -> Unit = {},
+    onFinished: () -> Unit = {}
 ) {
     Column(modifier) {
         Row(Modifier.fillMaxWidth()) {
@@ -499,7 +535,7 @@ fun MiniSlider(
             Text(display, color = Color.White, fontSize = 10.sp, maxLines = 1,
                 softWrap = false)
         }
-        PsThinSlider(value, range, Modifier.fillMaxWidth(), heightDp = 22, onStart = onStart) {
+        PsThinSlider(value, range, Modifier.fillMaxWidth(), heightDp = 30, onStart = onStart, onFinished = onFinished) {
             onChange(it)
         }
     }
@@ -677,6 +713,7 @@ fun LayersPanel(
     onOpacity: (Layer, Int) -> Unit,
     onFill: (Layer, Int) -> Unit,
     onBeforeOpacityFill: () -> Unit = {},
+    onOpacityFillFinished: () -> Unit = {},
     onBlend: (Layer, Blend) -> Unit,
     onAddPaint: () -> Unit, onAddImage: () -> Unit, onAddText: () -> Unit,
     onDuplicate: () -> Unit, onDelete: () -> Unit,
@@ -805,7 +842,7 @@ fun LayersPanel(
                         Box(Modifier.size(width = 38.dp, height = 26.dp)
                             .background(Color(0xFF242424)).border(1.dp, Color(0xFF555555))) {
                             path.mask?.let { m ->
-                                Image(bitmap = remember(path, version) { m.asImageBitmap() },
+                                Image(bitmap = remember(path.name, thumbSampleHash(m)) { layerThumb("path:" + path.name, m) },
                                     contentDescription = path.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize())
@@ -858,7 +895,8 @@ fun LayersPanel(
                     fontSize = 11.sp, maxLines = 1, softWrap = false)
                 PsThinSlider(
                     (sel?.opacity ?: 100).toFloat(), 0f..100f, Modifier.weight(1f),
-                    heightDp = 30, onStart = { if (sel != null) onBeforeOpacityFill() }
+                    heightDp = 30, onStart = { if (sel != null) onBeforeOpacityFill() },
+                    onFinished = { onOpacityFillFinished() }
                 ) { v -> sel?.let { onOpacity(it, v.roundToInt()) } }
                 Box(Modifier.width(42.dp), contentAlignment = Alignment.CenterEnd) {
                     Text("${sel?.opacity ?: 100}%",
@@ -884,7 +922,8 @@ fun LayersPanel(
                         modifier = Modifier.width(42.dp))
                     PsThinSlider(
                         (sel?.fill ?: 100).toFloat(), 0f..100f, Modifier.weight(1f),
-                        heightDp = 30, onStart = { if (sel != null) onBeforeOpacityFill() }
+                        heightDp = 30, onStart = { if (sel != null) onBeforeOpacityFill() },
+                    onFinished = { onOpacityFillFinished() }
                     ) { v -> sel?.let { onFill(it, v.roundToInt()) } }
                     Box(Modifier.width(42.dp), contentAlignment = Alignment.CenterEnd) {
                         Text("${sel?.fill ?: 100}%",
@@ -1007,18 +1046,8 @@ fun LayersPanel(
                                 layer.type == LayerType.ADJUSTMENT -> Text("◐", color = Color.White,
                                     fontSize = 16.sp, modifier = Modifier.align(Alignment.Center))
                                 layer.bitmap != null -> Image(
-                                    bitmap = remember(layer.id, version) {
-                                        val bmp = layer.bitmap!!
-                                        val thumb = if (bmp.width > 96 || bmp.height > 96) {
-                                            val scale = 96f / max(bmp.width, bmp.height)
-                                            Bitmap.createScaledBitmap(
-                                                bmp,
-                                                max(1, (bmp.width * scale).roundToInt()),
-                                                max(1, (bmp.height * scale).roundToInt()),
-                                                true
-                                            )
-                                        } else bmp
-                                        thumb.asImageBitmap()
+                                    bitmap = remember(layer.id, thumbSampleHash(layer.bitmap)) {
+                                        layerThumb(layer.id, layer.bitmap!!)
                                     },
                                     contentDescription = layer.name,
                                     contentScale = ContentScale.Crop,
@@ -1041,8 +1070,8 @@ fun LayersPanel(
                                     )
                             ) {
                                 Image(
-                                    bitmap = remember(layer.id, version, layer.mask) {
-                                        layer.mask!!.asImageBitmap()
+                                    bitmap = remember(layer.id, thumbSampleHash(layer.mask)) {
+                                        layerThumb(layer.id + ":mask", layer.mask!!)
                                     },
                                     contentDescription = "Layer mask",
                                     contentScale = ContentScale.Crop,
@@ -1063,8 +1092,8 @@ fun LayersPanel(
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         Text(
                             layer.typeLabel() +
-                                if (layer.opacity < 100) " · ${layer.opacity}%" else "" +
-                                if (layer.mask != null) " · Mask" else "",
+                                (if (layer.opacity < 100) " · ${layer.opacity}%" else "") +
+                                (if (layer.mask != null) " · Mask" else ""),
                             color = PsMuted, fontSize = 9.sp
                         )
                     }
@@ -1289,6 +1318,7 @@ fun LayerFooterBtn(
 fun AdjustPanel(
     doc: Document, composite: Bitmap,
     onChanged: () -> Unit,
+    onFinished: () -> Unit = {},
     onBeforeChange: () -> Unit,
     onApplyCurves: (IntArray) -> Unit
 ) {
@@ -1299,10 +1329,12 @@ fun AdjustPanel(
     var curveY2 by remember { mutableFloatStateOf(0.75f) }
     // Debounced histogram: recomputed shortly after slider drags settle,
     // never on every tick.
-    var hist by remember { mutableStateOf(histogram(composite)) }
+    var hist by remember { mutableStateOf(Array(3) { IntArray(128) }) }
     LaunchedEffect(composite) {
         delay(170)
-        hist = histogram(composite)
+        hist = withContext(kotlinx.coroutines.Dispatchers.Default) {
+            histogram(composite)
+        }
     }
     var adjHistoryPushed by remember(sel?.id) { mutableStateOf(false) }
     fun adjChange(apply: () -> Unit) {
@@ -1415,22 +1447,22 @@ fun AdjustPanel(
         }
 
         val adj = sel.adj
-        PsSliderRow("Exposure", adj.exposure, -100f..100f, "%+.0f".format(adj.exposure), onFinished = { adjHistoryPushed = false }) {
+        PsSliderRow("Exposure", adj.exposure, -100f..100f, "%+.0f".format(adj.exposure), onFinished = { adjHistoryPushed = false; onFinished() }) {
             adjChange { adj.exposure = it }
         }
-        PsSliderRow("Contrast", adj.contrast, -100f..100f, "%+.0f".format(adj.contrast), onFinished = { adjHistoryPushed = false }) {
+        PsSliderRow("Contrast", adj.contrast, -100f..100f, "%+.0f".format(adj.contrast), onFinished = { adjHistoryPushed = false; onFinished() }) {
             adjChange { adj.contrast = it }
         }
-        PsSliderRow("Highlights", adj.highlights, -100f..100f, "%+.0f".format(adj.highlights), onFinished = { adjHistoryPushed = false }) {
+        PsSliderRow("Highlights", adj.highlights, -100f..100f, "%+.0f".format(adj.highlights), onFinished = { adjHistoryPushed = false; onFinished() }) {
             adjChange { adj.highlights = it }
         }
-        PsSliderRow("Shadows", adj.shadows, -100f..100f, "%+.0f".format(adj.shadows), onFinished = { adjHistoryPushed = false }) {
+        PsSliderRow("Shadows", adj.shadows, -100f..100f, "%+.0f".format(adj.shadows), onFinished = { adjHistoryPushed = false; onFinished() }) {
             adjChange { adj.shadows = it }
         }
-        PsSliderRow("Saturation", adj.saturation, -100f..100f, "%+.0f".format(adj.saturation), onFinished = { adjHistoryPushed = false }) {
+        PsSliderRow("Saturation", adj.saturation, -100f..100f, "%+.0f".format(adj.saturation), onFinished = { adjHistoryPushed = false; onFinished() }) {
             adjChange { adj.saturation = it }
         }
-        PsSliderRow("Temperature", adj.temperature, -100f..100f, "%+.0f".format(adj.temperature), onFinished = { adjHistoryPushed = false }) {
+        PsSliderRow("Temperature", adj.temperature, -100f..100f, "%+.0f".format(adj.temperature), onFinished = { adjHistoryPushed = false; onFinished() }) {
             adjChange { adj.temperature = it }
         }
 
@@ -1887,7 +1919,7 @@ fun ExportDialog(
                         }
                     }
                     PsButton("Share") {
-                        if (!busy) scope.launch {
+                        if (!busy) { busy = true; scope.launch {
                             val file = withContext(Dispatchers.IO) {
                                 val full = doc.composite()
                                 val f = writeShareFile(context, full, png, quality.roundToInt())
@@ -1909,7 +1941,8 @@ fun ExportDialog(
                                     onMessage("Share လို့ မရပါ")
                                 }
                             }
-                        }
+                            busy = false
+                        } }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -1918,7 +1951,7 @@ fun ExportDialog(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     PsChip("PNG + JPG") {
-                        if (!busy) scope.launch {
+                        if (!busy) { busy = true; scope.launch {
                             val names = withContext(Dispatchers.IO) {
                                 val full = doc.composite()
                                 val result = listOfNotNull(
@@ -1928,44 +1961,59 @@ fun ExportDialog(
                                 full.recycle()
                                 result
                             }
+                            busy = false
                             onMessage(
                                 if (names.size == 2) "PNG + JPG သိမ်းပြီးပါပြီ"
                                 else "Batch export မအောင်မြင်ပါ"
                             )
-                        }
+                        } }
                     }
                     PsChip("Poster+Thumb+Square") {
-                        if (!busy) scope.launch {
+                        if (!busy) { busy = true; scope.launch {
                             val sizes = listOf(1920 to 1080, 1280 to 720, 1080 to 1080)
                             var ok = 0
                             withContext(Dispatchers.IO) {
                                 val full = doc.composite()
                                 for ((tw, th) in sizes) {
-                                    val scaled = Bitmap.createScaledBitmap(full, tw, th, true)
+                                    // Fit inside the target size (letterbox),
+                                    // never stretch/distort the artwork.
+                                    val fit = min(tw.toFloat() / full.width,
+                                        th.toFloat() / full.height)
+                                    val dw = max(1, (full.width * fit).roundToInt())
+                                    val dh = max(1, (full.height * fit).roundToInt())
+                                    val scaled = Bitmap.createBitmap(
+                                        tw, th, Bitmap.Config.ARGB_8888)
+                                    val sc = android.graphics.Canvas(scaled)
+                                    if (!png) sc.drawColor(android.graphics.Color.BLACK)
+                                    val inner = Bitmap.createScaledBitmap(full, dw, dh, true)
+                                    sc.drawBitmap(inner, (tw - dw) / 2f, (th - dh) / 2f, null)
+                                    inner.recycle()
                                     if (exportToGallery(context, scaled,
                                             doc.name + "-${tw}x$th", png, quality.roundToInt()) != null) ok++
                                     scaled.recycle()
                                 }
                                 full.recycle()
                             }
+                            busy = false
                             onMessage("Batch: $ok / 3 ပုံ သိမ်းပြီးပါပြီ")
-                        }
+                        } }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     PsButton("Export PSD") {
-                        if (!busy) scope.launch {
+                        if (!busy) { busy = true; scope.launch {
                             val path = withContext(Dispatchers.IO) {
                                 saveProject(context, doc)
                                 exportPsd(context, doc)
                             }
+                            busy = false
                             onMessage(
                                 if (path != null) "PSD သိမ်းပြီးပါပြီ: $path"
                                 else "PSD export မအောင်မြင်ပါ"
                             )
-                        }
+                        } }
                     }
                     Text("Layer ပါ PSD (အခြေခံ)", color = PsMuted, fontSize = 10.sp)
                 }
